@@ -18,6 +18,7 @@ export interface UserProfile {
   tema?: ThemeMode;
   porcentaje_ahorro_default: number;
   pin_habilitado: boolean;
+  /** @deprecated Solo compatibilidad temporal con Módulo B (AsyncStorage). En SQLite se usa `pin_hash` y no debe exportarse. */
   pin_codigo?: string;
   biometria_habilitada: boolean;
   notificaciones_habilitadas: boolean;
@@ -113,4 +114,19 @@ export interface QashSnapshot {
   loanPayments: LoanPayment[];
   savingsGoals: SavingsGoal[];
   pendingNotifications: PendingNotificationItem[];
+}
+
+/** Alias de dominio en español alineados con el modelo ER de Qash (Módulo A1) */
+export type Usuario = UserProfile;
+export type Categoria = Category;
+export type Transaccion = Transaction;
+export type Prestamo = Loan;
+export type Abono = LoanPayment;
+export type MetaAhorro = SavingsGoal;
+export type NotificacionPendiente = PendingNotificationItem;
+export type ResumenContable = AccountingSummary;
+
+export interface SchemaMigrationRecord {
+  version: number;
+  applied_at: string;
 }

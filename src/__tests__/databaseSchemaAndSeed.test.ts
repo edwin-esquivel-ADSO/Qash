@@ -1,0 +1,209 @@
+import {
+  assertValidDatabaseName,
+  DEFAULT_USER_ID,
+  getCurrentSchemaVersion,
+  INITIAL_CATEGORIES,
+  initializeDatabase,
+  SCHEMA_VERSION,
+  type IQashDatabase,
+  type SQLiteBindParams,
+  type SQLiteBindValue,
+} from '../database';
+
+interface NodeSqliteRunInfo {
+  lastInsertRowid: number | bigint;
+  changes: number | bigint;
+}
+
+interface NodeSqliteStatement {
+  run: (...args: SQLiteBindValue[]) => NodeSqliteRunInfo;
+  get: (...args: SQLiteBindValue[]) => unknown;
+  all: (...args: SQLiteBindValue[]) => unknown[];
+}
+
+interface NodeSqliteDatabase {
+  exec: (sql: string) => void;
+  prepare: (sql: string) => NodeSqliteStatement;
+  close: () => void;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { DatabaseSync } = require('node:sqlite') as {
+  DatabaseSync: new (path: string) => NodeSqliteDatabase;
+};
+
+function bindArgs(params?: SQLiteBindParams): SQLiteBindValue[] {
+  if (!params) return [];
+  if (!Array.isArray(params)) {
+    throw new Error('El adaptador de pruebas solo acepta parámetros posicionales.');
+  }
+  return params;
+}
+
+function createInMemorySqliteAdapter(): { db: IQashDatabase; raw: NodeSqliteDatabase } {
+  const raw = new DatabaseSync(':memory:');
+  const db: IQashDatabase = {
+    async execAsync(source) {
+      raw.exec(source);
+    },
+    async runAsync(source, params) {
+      const stmt = raw.prepare(source);
+      const res = stmt.run(...bindArgs(params));
+      return {
+        lastInsertRowId: Number(res.lastInsertRowid),
+        changes: Number(res.changes),
+      };
+    },
+    async getFirstAsync<T>(source: string, params?: SQLiteBindParams): Promise<T | null> {
+      const stmt = raw.prepare(source);
+      const row = stmt.get(...bindArgs(params)) as T | undefined;
+      return row ?? null;
+    },
+    async getAllAsync<T>(source: string, params?: SQLiteBindParams): Promise<T[]> {
+      const stmt = raw.prepare(source);
+      return stmt.all(...bindArgs(params)) as T[];
+    },
+    async withTransactionAsync(task) {
+      raw.exec('BEGIN IMMEDIATE');
+      try {
+        await task();
+        raw.exec('COMMIT');
+      } catch (err) {
+        try {
+          raw.exec('ROLLBACK');
+        } catch {
+          // SQLite ya pudo revertir la transacción automáticamente.
+        }
+        throw err;
+      }
+    },
+    async closeAsync() {
+      raw.close();
+    },
+  };
+  return { db, raw };
+}
+
+describe('Esquema SQLite y Contratos (A1)', () => {
+  let db: IQashDatabase;
+
+  beforeEach(() => {
+    db = createInMemorySqliteAdapter().db;
+  });
+
+  afterEach(async () => {
+    await db.closeAsync();
+  });
+
+  test('inicializa todas las tablas, índices y versión de migración de forma idempotente', async () => {
+    expect(await getCurrentSchemaVersion(db)).toBe(0);
+
+    const first = await initializeDatabase(db);
+    expect(first).toEqual({ version: SCHEMA_VERSION, migrated: true });
+    expect(await getCurrentSchemaVersion(db)).toBe(SCHEMA_VERSION);
+
+    const second = await initializeDatabase(db);
+    expect(second).toEqual({ version: SCHEMA_VERSION, migrated: false });
+
+    const tables = await db.getAllAsync<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+    );
+    const tableNames = tables.map((t) => t.name);
+    expect(tableNames).toEqual(
+      expect.arrayContaining([
+        'schema_migrations',
+        'usuarios',
+        'categorias',
+        'transacciones',
+        'prestamos',
+        'abonos',
+        'metas_ahorro',
+        'notificaciones_pendientes',
+      ]),
+    );
+  });
+
+  test('inserta semilla inicial con moneda COP, sin PIN en texto plano y 8 categorías únicas', async () => {
+    await initializeDatabase(db);
+
+    const user = await db.getFirstAsync<{
+      id: string;
+      moneda: string;
+      porcentaje_ahorro_default: number;
+      pin_habilitado: number;
+      pin_hash: string | null;
+    }>('SELECT id, moneda, porcentaje_ahorro_default, pin_habilitado, pin_hash FROM usuarios WHERE id = ?', [
+      DEFAULT_USER_ID,
+    ]);
+
+    expect(user).toEqual({
+      id: DEFAULT_USER_ID,
+      moneda: 'COP',
+      porcentaje_ahorro_default: 20,
+      pin_habilitado: 0,
+      pin_hash: null,
+    });
+
+    const catCount = await db.getFirstAsync<{ total: number }>(
+      'SELECT COUNT(*) AS total FROM categorias',
+    );
+    expect(catCount?.total).toBe(INITIAL_CATEGORIES.length);
+  });
+
+  test('aplica restricciones CHECK, integridad de estado y claves foráneas', async () => {
+    await initializeDatabase(db);
+
+    // Monto <= 0 debe fallar
+    await expect(
+      db.runAsync(
+        `INSERT INTO transacciones (id, usuario_id, categoria_id, monto, tipo, descripcion, fecha_registro, origen)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ['tx-bad-1', DEFAULT_USER_ID, 'cat-food', 0, 'gasto', 'Inválido', new Date().toISOString(), 'manual'],
+      ),
+    ).rejects.toThrow();
+
+    // Categoría inexistente debe fallar por FK
+    await expect(
+      db.runAsync(
+        `INSERT INTO transacciones (id, usuario_id, categoria_id, monto, tipo, descripcion, fecha_registro, origen)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ['tx-bad-2', DEFAULT_USER_ID, 'cat-no-existe', 5000, 'gasto', 'Sin cat', new Date().toISOString(), 'manual'],
+      ),
+    ).rejects.toThrow();
+
+    // ahorro_asignado mayor que monto debe fallar por CHECK
+    await expect(
+      db.runAsync(
+        `INSERT INTO transacciones (id, usuario_id, categoria_id, monto, tipo, descripcion, fecha_registro, origen, ahorro_asignado)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ['tx-bad-3', DEFAULT_USER_ID, 'cat-salary', 10000, 'ingreso', 'Exceso', new Date().toISOString(), 'manual', 20000],
+      ),
+    ).rejects.toThrow();
+
+    // Gasto con ahorro_asignado > 0 debe fallar por CHECK
+    await expect(
+      db.runAsync(
+        `INSERT INTO transacciones (id, usuario_id, categoria_id, monto, tipo, descripcion, fecha_registro, origen, ahorro_asignado)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ['tx-bad-4', DEFAULT_USER_ID, 'cat-food', 10000, 'gasto', 'Gasto ahorro', new Date().toISOString(), 'manual', 1000],
+      ),
+    ).rejects.toThrow();
+
+    // Préstamo saldado con saldo_pendiente > 0 debe fallar por CHECK
+    await expect(
+      db.runAsync(
+        `INSERT INTO prestamos (id, usuario_id, tipo, contacto_nombre, monto_inicial, modo_interes, tasa_o_valor_interes, total_a_pagar, saldo_pendiente, estado, fecha_creacion)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ['loan-bad-1', DEFAULT_USER_ID, 'por_cobrar', 'Ana', 50000, 'ninguno', 0, 50000, 10000, 'saldado', new Date().toISOString()],
+      ),
+    ).rejects.toThrow();
+  });
+
+  test('rechaza nombres de base de datos inseguros con path traversal o caracteres inválidos', () => {
+    expect(() => assertValidDatabaseName('qash.db')).not.toThrow();
+    expect(() => assertValidDatabaseName('qash_test-1')).not.toThrow();
+    expect(() => assertValidDatabaseName('../evil.db')).toThrow();
+    expect(() => assertValidDatabaseName('dir/qash.db')).toThrow();
+    expect(() => assertValidDatabaseName('')).toThrow();
+  });
+});

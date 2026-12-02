@@ -1,0 +1,65 @@
+import type { Category, UserProfile } from '../types/models';
+import type { IQashDatabase } from './types';
+
+export const DEFAULT_USER_ID = 'user-1';
+
+export const DEFAULT_USER_PROFILE: UserProfile = {
+  id: DEFAULT_USER_ID,
+  nombre: 'Usuario Qash',
+  email: '',
+  moneda: 'COP',
+  tema: 'claro',
+  porcentaje_ahorro_default: 20,
+  pin_habilitado: false,
+  biometria_habilitada: false,
+  notificaciones_habilitadas: true,
+};
+
+export const INITIAL_CATEGORIES: readonly Category[] = [
+  { id: 'cat-food', nombre: 'Alimentación', tipo: 'gasto', icono: 'fast-food-outline', color: '#F97316' },
+  { id: 'cat-transport', nombre: 'Transporte', tipo: 'gasto', icono: 'bus-outline', color: '#38BDF8' },
+  { id: 'cat-services', nombre: 'Servicios', tipo: 'gasto', icono: 'flash-outline', color: '#FACC15' },
+  { id: 'cat-leisure', nombre: 'Ocio', tipo: 'gasto', icono: 'game-controller-outline', color: '#EC4899' },
+  { id: 'cat-health', nombre: 'Salud', tipo: 'gasto', icono: 'medkit-outline', color: '#EF4444' },
+  { id: 'cat-study', nombre: 'Estudio', tipo: 'gasto', icono: 'school-outline', color: '#8B5CF6' },
+  { id: 'cat-salary', nombre: 'Salario / Pago', tipo: 'ingreso', icono: 'wallet-outline', color: '#22C55E' },
+  { id: 'cat-freelance', nombre: 'Trabajo Extra', tipo: 'ingreso', icono: 'briefcase-outline', color: '#10B981' },
+];
+
+/**
+ * Inserta de forma idempotente el perfil base (moneda COP, sin PIN en claro)
+ * y las categorías iniciales.
+ */
+export async function seedInitialData(db: IQashDatabase): Promise<void> {
+  const nowIso = new Date().toISOString();
+
+  await db.runAsync(
+    `INSERT OR IGNORE INTO usuarios (
+      id, nombre, email, moneda, tema, porcentaje_ahorro_default,
+      pin_habilitado, pin_hash, biometria_habilitada, notificaciones_habilitadas,
+      created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      DEFAULT_USER_PROFILE.id,
+      DEFAULT_USER_PROFILE.nombre,
+      DEFAULT_USER_PROFILE.email,
+      DEFAULT_USER_PROFILE.moneda,
+      DEFAULT_USER_PROFILE.tema ?? 'claro',
+      DEFAULT_USER_PROFILE.porcentaje_ahorro_default,
+      DEFAULT_USER_PROFILE.pin_habilitado ? 1 : 0,
+      null,
+      DEFAULT_USER_PROFILE.biometria_habilitada ? 1 : 0,
+      DEFAULT_USER_PROFILE.notificaciones_habilitadas ? 1 : 0,
+      nowIso,
+      nowIso,
+    ],
+  );
+
+  for (const cat of INITIAL_CATEGORIES) {
+    await db.runAsync(
+      `INSERT OR IGNORE INTO categorias (id, nombre, tipo, icono, color, es_default)
+       VALUES (?, ?, ?, ?, ?, 1)`,
+      [cat.id, cat.nombre, cat.tipo, cat.icono, cat.color],
+    );
+  }
+}

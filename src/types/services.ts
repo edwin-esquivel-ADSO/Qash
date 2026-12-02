@@ -22,7 +22,7 @@ export interface CreateTransactionInput {
   ubicacion?: string;
   fecha_registro?: string;
   origen?: TransactionOrigin;
-  /** Monto exacto o porcentaje (0..100) destinado a ahorro si tipo === 'ingreso' */
+  /** Monto exacto en la moneda base (0 <= ahorro_asignado <= monto) destinado a ahorro si tipo === 'ingreso' */
   ahorro_asignado?: number;
 }
 
@@ -65,6 +65,45 @@ export interface TransactionFilters {
   categoria_id?: string;
   desde?: string;
   hasta?: string;
+}
+
+export interface TransactionQueryOptions extends TransactionFilters {
+  usuario_id?: string;
+  origen?: TransactionOrigin | 'todos';
+  limit?: number;
+  offset?: number;
+}
+
+export interface UpdateTransactionInput {
+  categoria_id?: string;
+  monto?: number;
+  tipo?: TransactionType;
+  descripcion?: string;
+  ubicacion?: string | null;
+  fecha_registro?: string;
+  origen?: TransactionOrigin;
+  ahorro_asignado?: number | null;
+}
+
+export interface TransactionTotals {
+  totalIngresos: number;
+  totalGastos: number;
+  balanceNeto: number;
+  totalAhorroAsignado: number;
+  count: number;
+}
+
+export interface ITransactionService {
+  create(input: CreateTransactionInput, usuarioId?: string): Promise<Transaction>;
+  getById(id: string, usuarioId?: string): Promise<Transaction | null>;
+  list(options?: TransactionQueryOptions): Promise<Transaction[]>;
+  update(
+    id: string,
+    patch: UpdateTransactionInput,
+    usuarioId?: string,
+  ): Promise<Transaction | null>;
+  remove(id: string, usuarioId?: string): Promise<boolean>;
+  getTotals(options?: TransactionQueryOptions): Promise<TransactionTotals>;
 }
 
 export interface ActionResult {

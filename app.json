@@ -13,6 +13,7 @@
     ],
     "android": {
       "package": "com.adso.qash",
+      "allowBackup": false,
       "adaptiveIcon": {
         "backgroundColor": "#0B1220"
       }
@@ -22,7 +23,14 @@
     },
     "plugins": [
       "expo-sharing",
-      "expo-status-bar"
+      "expo-status-bar",
+      "expo-sqlite",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Permitir a Qash usar Face ID para proteger el acceso a tus finanzas."
+        }
+      ]
     ]
   }
 }
