@@ -30,7 +30,8 @@
         {
           "faceIDPermission": "Permitir a Qash usar Face ID para proteger el acceso a tus finanzas."
         }
-      ]
+      ],
+      "./src/services/notifications/withQashNotificationListener"
     ]
   }
 }
