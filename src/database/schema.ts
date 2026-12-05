@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const PRAGMA_STATEMENTS = [
   'PRAGMA foreign_keys = ON;',
@@ -115,7 +115,16 @@ export const MIGRATION_V1_STATEMENTS = [
     ON metas_ahorro (usuario_id);`,
 ] as const;
 
+export const MIGRATION_V2_STATEMENTS = [
+  `ALTER TABLE metas_ahorro
+   ADD COLUMN monto_desde_disponible INTEGER NOT NULL DEFAULT 0
+   CHECK (monto_desde_disponible >= 0 AND monto_desde_disponible <= monto_actual);`,
+] as const;
+
 export const DATABASE_MIGRATIONS: ReadonlyArray<{
   version: number;
   statements: readonly string[];
-}> = [{ version: 1, statements: MIGRATION_V1_STATEMENTS }];
+}> = [
+  { version: 1, statements: MIGRATION_V1_STATEMENTS },
+  { version: 2, statements: MIGRATION_V2_STATEMENTS },
+];

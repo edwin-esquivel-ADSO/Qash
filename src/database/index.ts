@@ -9,6 +9,7 @@ export { getCurrentSchemaVersion, initializeDatabase } from './migrations';
 export {
   DATABASE_MIGRATIONS,
   MIGRATION_V1_STATEMENTS,
+  MIGRATION_V2_STATEMENTS,
   PRAGMA_STATEMENTS,
   SCHEMA_VERSION,
 } from './schema';

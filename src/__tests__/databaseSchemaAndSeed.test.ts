@@ -4,6 +4,7 @@ import {
   getCurrentSchemaVersion,
   INITIAL_CATEGORIES,
   initializeDatabase,
+  MIGRATION_V1_STATEMENTS,
   SCHEMA_VERSION,
   type IQashDatabase,
   type SQLiteBindParams,
@@ -197,6 +198,36 @@ describe('Esquema SQLite y Contratos (A1)', () => {
         ['loan-bad-1', DEFAULT_USER_ID, 'por_cobrar', 'Ana', 50000, 'ninguno', 0, 50000, 10000, 'saldado', new Date().toISOString()],
       ),
     ).rejects.toThrow();
+  });
+
+  test('migra una base existente v1 hacia v2 agregando monto_desde_disponible sin pérdida de datos', async () => {
+    await db.execAsync('PRAGMA foreign_keys = ON;');
+    for (const stmt of MIGRATION_V1_STATEMENTS) {
+      await db.execAsync(stmt);
+    }
+    await db.runAsync('INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?)', [
+      '2026-12-01T00:00:00.000Z',
+    ]);
+    await db.runAsync(
+      `INSERT INTO usuarios (id, nombre, email, created_at, updated_at)
+       VALUES (?, 'Usuario V1', 'v1@qash.app', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`,
+      [DEFAULT_USER_ID],
+    );
+    await db.runAsync(
+      `INSERT INTO metas_ahorro (id, usuario_id, titulo, monto_objetivo, monto_actual)
+       VALUES ('goal-v1', ?, 'Meta V1', 500000, 100000)`,
+      [DEFAULT_USER_ID],
+    );
+
+    const upgraded = await initializeDatabase(db);
+    expect(upgraded).toEqual({ version: SCHEMA_VERSION, migrated: true });
+    expect(await getCurrentSchemaVersion(db)).toBe(SCHEMA_VERSION);
+
+    const row = await db.getFirstAsync<{ monto_actual: number; monto_desde_disponible: number }>(
+      'SELECT monto_actual, monto_desde_disponible FROM metas_ahorro WHERE id = ?',
+      ['goal-v1'],
+    );
+    expect(row).toEqual({ monto_actual: 100000, monto_desde_disponible: 0 });
   });
 
   test('rechaza nombres de base de datos inseguros con path traversal o caracteres inválidos', () => {
