@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
-import React, { useEffect, useMemo, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useQash } from '../context/QashProvider';
 import { PinLockOverlay } from '../modules/auth/PinLockOverlay';
@@ -17,7 +17,7 @@ import type { TransactionType } from '../types/models';
 
 export type RootTab = 'dashboard' | 'history' | 'loans' | 'savings' | 'profile';
 
-const TABS: Array<{
+const LEFT_TABS: Array<{
   key: RootTab;
   label: string;
   icon: keyof typeof Ionicons.glyphMap;
@@ -25,49 +25,118 @@ const TABS: Array<{
 }> = [
   { key: 'dashboard', label: 'Inicio', icon: 'home-outline', activeIcon: 'home' },
   { key: 'history', label: 'Historial', icon: 'receipt-outline', activeIcon: 'receipt' },
+];
+
+const RIGHT_TABS: Array<{
+  key: RootTab;
+  label: string;
+  icon: keyof typeof Ionicons.glyphMap;
+  activeIcon: keyof typeof Ionicons.glyphMap;
+}> = [
   { key: 'loans', label: 'Préstamos', icon: 'people-outline', activeIcon: 'people' },
   { key: 'savings', label: 'Ahorro', icon: 'shield-outline', activeIcon: 'shield-checkmark' },
   { key: 'profile', label: 'Perfil', icon: 'person-outline', activeIcon: 'person' },
 ];
 
 export const AppNavigator: React.FC = () => {
-  const { profile, hydrated } = useQash();
+  const { profile, hydrated, storageError, clearStorageError } = useQash();
   const { colors, isDark } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
   const [activeTab, setActiveTab] = useState<RootTab>('dashboard');
   const [quickModalOpen, setQuickModalOpen] = useState(false);
   const [quickInitialType, setQuickInitialType] = useState<TransactionType>('gasto');
-  const [locked, setLocked] = useState(false);
+  // Fail-closed: bloqueado por defecto hasta hidratar y desbloquear explícitamente si PIN está activo
+  const [unlockedThisSession, setUnlockedThisSession] = useState(false);
+  const biometricPromptActiveRef = useRef(false);
 
   useEffect(() => {
-    if (hydrated && profile.pin_habilitado) {
-      setLocked(true);
+    if (!profile.pin_habilitado) {
+      setUnlockedThisSession(false);
     }
-  }, [hydrated]);
+  }, [profile.pin_habilitado]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (
+        (nextState === 'background' || nextState === 'inactive') &&
+        profile.pin_habilitado &&
+        !biometricPromptActiveRef.current
+      ) {
+        setUnlockedThisSession(false);
+      }
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, [profile.pin_habilitado]);
 
   const openQuickAdd = (initialType: TransactionType) => {
     setQuickInitialType(initialType);
     setQuickModalOpen(true);
   };
 
-  if (locked && profile.pin_habilitado) {
+  if (!hydrated) {
+    return (
+      <SafeAreaView style={styles.outerSafeArea}>
+        <StatusBar style={isDark ? 'light' : 'dark'} />
+        <View style={styles.gateLoadingBox} testID="app-loading-gate">
+          <ActivityIndicator size="large" color={colors.primary} />
+          <Text style={styles.gateLoadingText}>Cargando Qash de forma segura...</Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (profile.pin_habilitado && !unlockedThisSession) {
     return (
       <SafeAreaView style={styles.outerSafeArea}>
         <StatusBar style={isDark ? 'light' : 'dark'} />
         <PinLockOverlay
-          expectedPin={profile.pin_codigo ?? '1234'}
           biometriaEnabled={profile.biometria_habilitada}
-          onUnlock={() => setLocked(false)}
+          onUnlock={() => setUnlockedThisSession(true)}
+          onBiometricPromptStateChange={(active) => {
+            biometricPromptActiveRef.current = active;
+          }}
         />
       </SafeAreaView>
     );
   }
 
+  const renderTabButton = (tab: (typeof LEFT_TABS)[number]) => {
+    const isActive = activeTab === tab.key;
+    return (
+      <Pressable
+        key={tab.key}
+        onPress={() => setActiveTab(tab.key)}
+        style={styles.tabItem}
+        testID={`tab-${tab.key}`}
+      >
+        <Ionicons
+          name={isActive ? tab.activeIcon : tab.icon}
+          size={20}
+          color={isActive ? colors.primary : colors.textMuted}
+        />
+        <Text style={[styles.tabLabel, isActive && styles.tabLabelActive]} numberOfLines={1}>
+          {tab.label}
+        </Text>
+      </Pressable>
+    );
+  };
+
   return (
     <SafeAreaView style={styles.outerSafeArea}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
       <View style={styles.webShell}>
+        {storageError && (
+          <View style={styles.storageAlertBanner}>
+            <Text style={styles.storageAlertText}>{storageError}</Text>
+            <Pressable onPress={clearStorageError}>
+              <Ionicons name="close" size={16} color={colors.expense} />
+            </Pressable>
+          </View>
+        )}
+
         <View style={styles.screenArea}>
           {activeTab === 'dashboard' && (
             <DashboardScreen
@@ -78,39 +147,29 @@ export const AppNavigator: React.FC = () => {
           {activeTab === 'history' && <HistoryScreen />}
           {activeTab === 'loans' && <LoansScreen />}
           {activeTab === 'savings' && <SavingsScreen />}
-          {activeTab === 'profile' && <ProfileScreen onLockNow={() => setLocked(true)} />}
+          {activeTab === 'profile' && (
+            <ProfileScreen
+              onLockNow={() => setUnlockedThisSession(false)}
+              onPinConfigured={() => setUnlockedThisSession(true)}
+            />
+          )}
         </View>
 
-        <Pressable
-          onPress={() => openQuickAdd('gasto')}
-          style={({ pressed }) => [styles.fab, pressed && styles.fabPressed]}
-          accessibilityLabel="Registro rápido"
-          testID="global-fab-btn"
-        >
-          <Ionicons name="add" size={30} color={colors.textInverse} />
-        </Pressable>
-
         <View style={styles.tabBar}>
-          {TABS.map((tab) => {
-            const isActive = activeTab === tab.key;
-            return (
-              <Pressable
-                key={tab.key}
-                onPress={() => setActiveTab(tab.key)}
-                style={styles.tabItem}
-                testID={`tab-${tab.key}`}
-              >
-                <Ionicons
-                  name={isActive ? tab.activeIcon : tab.icon}
-                  size={21}
-                  color={isActive ? colors.primary : colors.textMuted}
-                />
-                <Text style={[styles.tabLabel, isActive && styles.tabLabelActive]}>
-                  {tab.label}
-                </Text>
-              </Pressable>
-            );
-          })}
+          {LEFT_TABS.map(renderTabButton)}
+
+          <View style={styles.fabSlot}>
+            <Pressable
+              onPress={() => openQuickAdd('gasto')}
+              style={({ pressed }) => [styles.fabDocked, pressed && styles.fabPressed]}
+              accessibilityLabel="Registro rápido"
+              testID="global-fab-btn"
+            >
+              <Ionicons name="add" size={26} color={colors.textInverse} />
+            </Pressable>
+          </View>
+
+          {RIGHT_TABS.map(renderTabButton)}
         </View>
 
         <QuickTransactionModal
@@ -129,6 +188,17 @@ const createStyles = (colors: ThemeColors) =>
       flex: 1,
       backgroundColor: Platform.OS === 'web' ? colors.backgroundSubtle : colors.background,
     },
+    gateLoadingBox: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing.md,
+      backgroundColor: colors.background,
+    },
+    gateLoadingText: {
+      ...typography.caption,
+      color: colors.textSecondary,
+    },
     webShell: {
       flex: 1,
       width: '100%',
@@ -139,35 +209,32 @@ const createStyles = (colors: ThemeColors) =>
       borderRightWidth: Platform.OS === 'web' ? 1 : 0,
       borderColor: colors.borderSoft,
     },
+    storageAlertBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+      backgroundColor: colors.expenseSoft,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.expense,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+    },
+    storageAlertText: {
+      ...typography.caption,
+      color: colors.expense,
+      flex: 1,
+    },
     screenArea: {
       flex: 1,
     },
-    fab: {
-      position: 'absolute',
-      right: spacing.lg,
-      bottom: 78,
-      width: 58,
-      height: 58,
-      borderRadius: 29,
-      backgroundColor: colors.primary,
-      alignItems: 'center',
-      justifyContent: 'center',
-      elevation: 6,
-      shadowColor: colors.shadowColor,
-      shadowOpacity: 0.28,
-      shadowRadius: 8,
-      shadowOffset: { width: 0, height: 4 },
-    },
-    fabPressed: {
-      transform: [{ scale: 0.96 }],
-      opacity: 0.9,
-    },
     tabBar: {
       flexDirection: 'row',
+      alignItems: 'center',
       backgroundColor: colors.surface,
       borderTopWidth: 1,
       borderTopColor: colors.borderSoft,
-      paddingVertical: spacing.sm,
+      paddingVertical: spacing.xs + 2,
       paddingHorizontal: spacing.xs,
     },
     tabItem: {
@@ -175,9 +242,33 @@ const createStyles = (colors: ThemeColors) =>
       alignItems: 'center',
       justifyContent: 'center',
       gap: 3,
+      paddingVertical: 4,
+    },
+    fabSlot: {
+      width: 58,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    fabDocked: {
+      width: 46,
+      height: 46,
+      borderRadius: 23,
+      backgroundColor: colors.primary,
+      alignItems: 'center',
+      justifyContent: 'center',
+      elevation: 4,
+      shadowColor: colors.shadowColor,
+      shadowOpacity: 0.2,
+      shadowRadius: 6,
+      shadowOffset: { width: 0, height: 2 },
+    },
+    fabPressed: {
+      transform: [{ scale: 0.95 }],
+      opacity: 0.9,
     },
     tabLabel: {
       ...typography.micro,
+      fontSize: 10,
       color: colors.textMuted,
     },
     tabLabelActive: {

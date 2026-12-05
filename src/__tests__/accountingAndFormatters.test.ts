@@ -9,8 +9,12 @@ import {
   buildExpenseBreakdown,
   calculateLoanTotal,
   formatCurrency,
+  isValidEmail,
+  isValidYmdDate,
   parseAmountInput,
+  parseStrictDateInput,
 } from '../utils/formatters';
+import { hashPinWithSalt, validateNewPin, verifyPinAgainstHash } from '../utils/pinSecurity';
 
 describe('Formatters y cálculos financieros de Qash', () => {
   test('formatea monedas COP, USD, EUR, cero, NaN y negativos correctamente', () => {
@@ -21,14 +25,39 @@ describe('Formatters y cálculos financieros de Qash', () => {
     expect(formatCurrency(Number.NaN, 'COP')).toBe('$0');
   });
 
-  test('parseAmountInput normaliza formatos colombianos, internacionales y rechaza inválidos', () => {
+  test('parseAmountInput normaliza formatos colombianos, internacionales, millones y rechaza negativos/inválidos', () => {
     expect(parseAmountInput('25.000')).toBe(25000);
     expect(parseAmountInput('$ 120.500')).toBe(120500);
+    expect(parseAmountInput('1,234,567')).toBe(1234567);
+    expect(parseAmountInput('1.234.567')).toBe(1234567);
     expect(parseAmountInput('1.234,56')).toBe(1235);
     expect(parseAmountInput('1,234.56')).toBe(1235);
+    expect(parseAmountInput('US$ 49.99')).toBe(50);
+    expect(parseAmountInput('US$ 1,250.40')).toBe(1250);
+    expect(parseAmountInput('€ 89,40')).toBe(89);
+    expect(parseAmountInput('€ 1.234,75')).toBe(1235);
     expect(parseAmountInput('')).toBe(0);
     expect(parseAmountInput('-5000')).toBe(0);
+    expect(parseAmountInput('$ -5000')).toBe(0);
+    expect(parseAmountInput('-$ 15.000')).toBe(0);
+    expect(parseAmountInput('US$ -100')).toBe(0);
     expect(parseAmountInput('abc')).toBe(0);
+  });
+
+  test('validadores estrictos de fecha calendario y correo electrónico', () => {
+    expect(isValidYmdDate('2026-12-30')).toBe(true);
+    expect(isValidYmdDate('2026-02-29')).toBe(false);
+    expect(isValidYmdDate('2024-02-29')).toBe(true);
+    expect(isValidYmdDate('2026-13-01')).toBe(false);
+    expect(isValidYmdDate('30/12/2026')).toBe(false);
+
+    expect(parseStrictDateInput('2026-12-04')).not.toBeNull();
+    expect(parseStrictDateInput('2026-02-30T10:00:00Z')).toBeNull();
+    expect(parseStrictDateInput('fecha-invalida')).toBeNull();
+
+    expect(isValidEmail('edwin@qash.app')).toBe(true);
+    expect(isValidEmail('sin-arroba.com')).toBe(false);
+    expect(isValidEmail('mal@dominio')).toBe(false);
   });
 
   test('calculateLoanTotal soporta sin interés, porcentaje y valor fijo', () => {
@@ -39,7 +68,7 @@ describe('Formatters y cálculos financieros de Qash', () => {
   });
 });
 
-describe('Motor contable y reglas de negocio', () => {
+describe('Motor contable, filtros de fechas y seguridad PIN', () => {
   test('préstamos por cobrar pendientes NO inflan el saldo disponible hasta recibir abonos', () => {
     const snap = createInitialSeedSnapshot('2026-12-01T12:00:00.000Z');
     const summary = computeAccountingSummary(snap);
@@ -77,7 +106,7 @@ describe('Motor contable y reglas de negocio', () => {
 
   test('computeAccountingSummary refleja traslados adicionales a metas y préstamos por_pagar con interés', () => {
     const snap = createInitialSeedSnapshot();
-    snap.savingsGoals[0].monto_actual += 100000; // excede ahorro_desde_ingresos en 100k
+    snap.savingsGoals[0].monto_actual += 100000;
     snap.loans.push({
       id: 'loan-pay-interest',
       usuario_id: 'user-1',
@@ -95,18 +124,25 @@ describe('Motor contable y reglas de negocio', () => {
     const summary = computeAccountingSummary(snap);
     expect(summary.saldo_ahorro).toBe(460000);
     expect(summary.total_por_pagar).toBe(95000);
-    // +50k prestamo recibido - 100k traslado extra a meta
     expect(summary.saldo_disponible).toBe(1248500);
   });
 
-  test('filterTransactionsList busca por descripción y ubicación opcional', () => {
-    const snap = createInitialSeedSnapshot();
+  test('filterTransactionsList filtra por descripción, ubicación y rango inclusivo desde/hasta', () => {
+    const snap = createInitialSeedSnapshot('2026-12-04T15:00:00.000Z');
     const byLocation = filterTransactionsList(snap.transactions, { query: 'D1' });
     expect(byLocation).toHaveLength(1);
     expect(byLocation[0].ubicacion).toBe('D1');
 
     const onlyIncome = filterTransactionsList(snap.transactions, { tipo: 'ingreso' });
     expect(onlyIncome).toHaveLength(1);
+
+    // tx-seed-4 es 8h antes de 15:00Z = 2026-12-04T07:00Z (dia 2026-12-04)
+    const todayRange = filterTransactionsList(snap.transactions, {
+      desde: '2026-12-04',
+      hasta: '2026-12-04',
+    });
+    expect(todayRange.some((t) => t.id === 'tx-seed-4')).toBe(true);
+    expect(todayRange.some((t) => t.id === 'tx-seed-1')).toBe(false);
   });
 
   test('buildExpenseBreakdown calcula porcentajes ordenados de mayor a menor y maneja lista vacía', () => {
@@ -120,10 +156,36 @@ describe('Motor contable y reglas de negocio', () => {
     expect(buildExpenseBreakdown([], snap.categories)).toEqual([]);
   });
 
-  test('isValidSnapshot valida estructura y rechaza datos corruptos', () => {
+  test('isValidSnapshot valida estructura, booleanos, enums y rechaza montos NaN/corruptos', () => {
     const valid = createInitialSeedSnapshot();
     expect(isValidSnapshot(valid)).toBe(true);
     expect(isValidSnapshot({ profile: { id: 'x' } })).toBe(false);
     expect(isValidSnapshot(null)).toBe(false);
+
+    const invalidCurrency = createInitialSeedSnapshot();
+    (invalidCurrency.profile as unknown as { moneda: string }).moneda = 'BTC';
+    expect(isValidSnapshot(invalidCurrency)).toBe(false);
+
+    const invalidBool = createInitialSeedSnapshot();
+    (invalidBool.profile as unknown as { pin_habilitado: string }).pin_habilitado = 'true';
+    expect(isValidSnapshot(invalidBool)).toBe(false);
+
+    const nanTx = createInitialSeedSnapshot();
+    nanTx.transactions[0].monto = Number.NaN;
+    expect(isValidSnapshot(nanTx)).toBe(false);
+  });
+
+  test('seguridad PIN: rechaza PINs débiles y verifica hash con sal SHA-256', async () => {
+    expect(validateNewPin('0000').valid).toBe(false);
+    expect(validateNewPin('1234').valid).toBe(false);
+    expect(validateNewPin('9999').valid).toBe(false);
+    expect(validateNewPin('5839').valid).toBe(true);
+
+    const hash1 = await hashPinWithSalt('5839');
+    const hash2 = await hashPinWithSalt('5839');
+    expect(hash1).toMatch(/^sha256\$[0-9a-f]+\$[0-9a-f]+$/);
+    expect(hash1).not.toBe(hash2); // sal única por hash
+    expect(await verifyPinAgainstHash('5839', hash1)).toBe(true);
+    expect(await verifyPinAgainstHash('1234', hash1)).toBe(false);
   });
 });

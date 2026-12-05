@@ -35,7 +35,13 @@ import type {
   RegisterLoanPaymentInput,
   TransactionFilters,
 } from '../types/services';
-import { calculateLoanTotal } from '../utils/formatters';
+import { calculateLoanTotal, isValidYmdDate } from '../utils/formatters';
+import {
+  clearPinLockoutState,
+  clearStoredPinHash,
+  hasStoredPinHash,
+  savePinHash,
+} from '../utils/pinSecurity';
 
 const STORAGE_KEY = '@qash_snapshot_v1';
 
@@ -45,12 +51,32 @@ function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function sanitizeSnapshotForPersistence(snapshot: QashSnapshot): QashSnapshot {
+  const { pin_codigo: _legacyPin, ...safeProfile } = snapshot.profile;
+  return {
+    ...snapshot,
+    profile: safeProfile,
+  };
+}
+
+function neutralizeCsvFormula(raw: string): string {
+  if (/^[=+\-@\t\r]/.test(raw)) {
+    return `'${raw}`;
+  }
+  return raw;
+}
+
 export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [snapshot, setSnapshot] = useState<QashSnapshot>(() => createInitialSeedSnapshot());
   const [hydrated, setHydrated] = useState(false);
+  const [storageError, setStorageError] = useState<string | null>(null);
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  const clearStorageError = useCallback(() => {
+    setStorageError(null);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -60,11 +86,37 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (raw && active) {
           const parsed: unknown = JSON.parse(raw);
           if (isValidSnapshot(parsed)) {
-            setSnapshot(parsed);
+            const legacyPin = parsed.profile.pin_codigo;
+            let sanitized = sanitizeSnapshotForPersistence(parsed);
+
+            if (legacyPin && parsed.profile.pin_habilitado) {
+              const alreadyHashed = await hasStoredPinHash();
+              if (!alreadyHashed && /^\d{4,6}$/.test(legacyPin.trim())) {
+                await savePinHash(legacyPin.trim());
+              }
+            }
+            if (legacyPin !== undefined) {
+              await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
+            }
+            if (sanitized.profile.pin_habilitado) {
+              const hasHash = await hasStoredPinHash();
+              if (!hasHash) {
+                sanitized = {
+                  ...sanitized,
+                  profile: { ...sanitized.profile, pin_habilitado: false },
+                };
+              }
+            }
+            if (active) {
+              setSnapshot(sanitized);
+            }
           }
         }
-      } catch {
-        // Si los datos en disco estan corruptos, conservamos el seed seguro.
+      } catch (error) {
+        console.error('[QashProvider] Error hidratando datos locales:', error);
+        if (active) {
+          setStorageError('No se pudo leer el almacenamiento local; se cargó una copia segura.');
+        }
       } finally {
         if (active) {
           setHydrated(true);
@@ -78,21 +130,33 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const persist = useCallback((updater: (prev: QashSnapshot) => QashSnapshot) => {
     setSnapshot((prev) => {
-      const next = updater(prev);
+      const next = sanitizeSnapshotForPersistence(updater(prev));
       snapshotRef.current = next;
       writeQueueRef.current = writeQueueRef.current
-        .then(() => AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next)))
-        .catch(() => {});
+        .then(async () => {
+          await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        })
+        .catch((error) => {
+          console.error('[QashProvider] Error guardando en AsyncStorage:', error);
+          setStorageError('No se pudo guardar localmente en el almacenamiento del dispositivo.');
+        });
       return next;
     });
   }, []);
 
   const addTransaction = useCallback(
     (input: CreateTransactionInput): Transaction => {
-      const monto = Math.max(0, Math.round(input.monto));
+      if (!Number.isFinite(input.monto) || Math.round(input.monto) <= 0) {
+        throw new Error('El monto de la transacción debe ser un número finito mayor a 0.');
+      }
+      const monto = Math.round(input.monto);
+      const rawAhorro = input.ahorro_asignado ?? 0;
+      if (input.tipo === 'ingreso' && !Number.isFinite(rawAhorro)) {
+        throw new Error('El monto asignado a ahorro debe ser un número válido.');
+      }
       const ahorro =
         input.tipo === 'ingreso'
-          ? Math.min(monto, Math.max(0, Math.round(input.ahorro_asignado ?? 0)))
+          ? Math.min(monto, Math.max(0, Math.round(rawAhorro)))
           : undefined;
 
       const tx: Transaction = {
@@ -129,17 +193,29 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const addLoan = useCallback(
     (input: CreateLoanInput): Loan => {
+      if (!Number.isFinite(input.monto_inicial) || Math.round(input.monto_inicial) <= 0) {
+        throw new Error('El monto inicial del préstamo debe ser un número finito mayor a 0.');
+      }
       const rateOrFixed = input.tasa_o_valor_interes ?? 0;
-      const total_a_pagar = calculateLoanTotal(input.monto_inicial, input.modo_interes, rateOrFixed);
+      if (!Number.isFinite(rateOrFixed) || rateOrFixed < 0) {
+        throw new Error('La tasa o interés debe ser un número válido mayor o igual a 0.');
+      }
+      if (input.fecha_pactada?.trim() && !isValidYmdDate(input.fecha_pactada.trim())) {
+        throw new Error('Fecha pactada inválida. Usa formato YYYY-MM-DD.');
+      }
+
+      const montoInicial = Math.round(input.monto_inicial);
+      const normalizedInterest = input.modo_interes === 'ninguno' ? 0 : rateOrFixed;
+      const total_a_pagar = calculateLoanTotal(montoInicial, input.modo_interes, normalizedInterest);
 
       const loan: Loan = {
         id: makeId('loan'),
         usuario_id: snapshotRef.current.profile.id,
         tipo: input.tipo,
         contacto_nombre: input.contacto_nombre.trim(),
-        monto_inicial: Math.round(input.monto_inicial),
+        monto_inicial: montoInicial,
         modo_interes: input.modo_interes,
-        tasa_o_valor_interes: rateOrFixed,
+        tasa_o_valor_interes: normalizedInterest,
         total_a_pagar,
         saldo_pendiente: total_a_pagar,
         estado: 'pendiente',
@@ -166,9 +242,12 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (currentLoan.estado === 'saldado' || currentLoan.saldo_pendiente <= 0) {
         return { ok: false, error: 'Este préstamo ya está saldado.' };
       }
+      if (!Number.isFinite(input.monto_abonado)) {
+        return { ok: false, error: 'Ingresa un abono válido mayor a 0.' };
+      }
 
       const amount = Math.round(input.monto_abonado);
-      if (amount <= 0) {
+      if (!Number.isFinite(amount) || amount <= 0) {
         return { ok: false, error: 'Ingresa un abono válido mayor a 0.' };
       }
       if (amount > currentLoan.saldo_pendiente) {
@@ -228,12 +307,23 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const addSavingsGoal = useCallback(
     (input: CreateSavingsGoalInput): SavingsGoal => {
+      if (!Number.isFinite(input.monto_objetivo) || Math.round(input.monto_objetivo) <= 0) {
+        throw new Error('El monto objetivo de la meta debe ser un número finito mayor a 0.');
+      }
+      const initialVal = input.monto_actual ?? 0;
+      if (!Number.isFinite(initialVal) || initialVal < 0) {
+        throw new Error('El aporte inicial de la meta debe ser un número finito mayor o igual a 0.');
+      }
+      if (input.fecha_limite?.trim() && !isValidYmdDate(input.fecha_limite.trim())) {
+        throw new Error('Fecha límite inválida. Usa formato YYYY-MM-DD.');
+      }
+
       const goal: SavingsGoal = {
         id: makeId('goal'),
         usuario_id: snapshotRef.current.profile.id,
         titulo: input.titulo.trim(),
-        monto_objetivo: Math.max(1, Math.round(input.monto_objetivo)),
-        monto_actual: Math.max(0, Math.round(input.monto_actual ?? 0)),
+        monto_objetivo: Math.round(input.monto_objetivo),
+        monto_actual: Math.round(initialVal),
         fecha_limite: input.fecha_limite?.trim() || undefined,
         icono: input.icono ?? 'sparkles-outline',
         color: input.color ?? '#10B981',
@@ -249,8 +339,11 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const contributeToGoal = useCallback(
     (goalId: string, amount: number): ActionResult => {
+      if (!Number.isFinite(amount)) {
+        return { ok: false, error: 'Ingresa un monto válido mayor a 0.' };
+      }
       const safeAmount = Math.round(amount);
-      if (safeAmount <= 0) {
+      if (!Number.isFinite(safeAmount) || safeAmount <= 0) {
         return { ok: false, error: 'Ingresa un monto válido mayor a 0.' };
       }
 
@@ -336,9 +429,10 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const updateProfile = useCallback(
     (patch: Partial<UserProfile>) => {
+      const { pin_codigo: _ignoredPin, ...safePatch } = patch;
       persist((prev) => ({
         ...prev,
-        profile: { ...prev.profile, ...patch },
+        profile: { ...prev.profile, ...safePatch },
       }));
     },
     [persist],
@@ -350,6 +444,23 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const item = current.pendingNotifications.find((n) => n.id === notificationId);
       if (!item) return null;
 
+      let ahorroAsignado: number | undefined;
+      if (item.tipo === 'ingreso') {
+        if (
+          current.profile.modo_ahorro_default === 'fijo' &&
+          Number.isFinite(current.profile.monto_ahorro_default)
+        ) {
+          ahorroAsignado = Math.min(
+            item.monto,
+            Math.max(0, Math.round(current.profile.monto_ahorro_default ?? 0)),
+          );
+        } else {
+          ahorroAsignado = Math.round(
+            (item.monto * current.profile.porcentaje_ahorro_default) / 100,
+          );
+        }
+      }
+
       const tx: Transaction = {
         id: makeId('tx'),
         usuario_id: current.profile.id,
@@ -360,10 +471,7 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ubicacion: ubicacion?.trim() || item.comercio_o_contacto,
         fecha_registro: item.fecha_detectada,
         origen: 'notificacion',
-        ahorro_asignado:
-          item.tipo === 'ingreso'
-            ? Math.round((item.monto * current.profile.porcentaje_ahorro_default) / 100)
-            : undefined,
+        ahorro_asignado: ahorroAsignado,
       };
 
       persist((prev) => ({
@@ -388,6 +496,9 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const simulateIncomingNotification = useCallback(
     (item: Omit<PendingNotificationItem, 'id' | 'fecha_detectada'>): PendingNotificationItem => {
+      if (!Number.isFinite(item.monto) || item.monto <= 0) {
+        throw new Error('El monto de la notificación simulada debe ser mayor a 0.');
+      }
       const created: PendingNotificationItem = {
         ...item,
         id: makeId('notif'),
@@ -402,14 +513,18 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [persist],
   );
 
-  const exportAsJson = useCallback(() => JSON.stringify(snapshot, null, 2), [snapshot]);
+  const exportAsJson = useCallback(
+    () => JSON.stringify(sanitizeSnapshotForPersistence(snapshot), null, 2),
+    [snapshot],
+  );
 
   const exportAsCsv = useCallback(() => {
     const header =
       'id,fecha_registro,tipo,categoria_id,monto,descripcion,ubicacion,origen,ahorro_asignado';
     const escape = (v: string | number | undefined) => {
       const str = v === undefined ? '' : String(v);
-      return `"${str.replace(/"/g, '""')}"`;
+      const neutralized = neutralizeCsvFormula(str);
+      return `"${neutralized.replace(/"/g, '""')}"`;
     };
     const rows = snapshot.transactions.map((t) =>
       [
@@ -428,12 +543,19 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [snapshot.transactions]);
 
   const resetDemoData = useCallback(() => {
-    const fresh = createInitialSeedSnapshot();
+    const fresh = sanitizeSnapshotForPersistence(createInitialSeedSnapshot());
     snapshotRef.current = fresh;
     setSnapshot(fresh);
     writeQueueRef.current = writeQueueRef.current
-      .then(() => AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(fresh)))
-      .catch(() => {});
+      .then(async () => {
+        await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+        await clearStoredPinHash();
+        await clearPinLockoutState();
+      })
+      .catch((error) => {
+        console.error('[QashProvider] Error restaurando datos demo:', error);
+        setStorageError('No se pudo restablecer el almacenamiento local.');
+      });
   }, []);
 
   const summary = useMemo(() => computeAccountingSummary(snapshot), [snapshot]);
@@ -455,6 +577,8 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
     () => ({
       ...snapshot,
       hydrated,
+      storageError,
+      clearStorageError,
       summary,
       addTransaction,
       deleteTransaction,
@@ -479,6 +603,8 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [
       snapshot,
       hydrated,
+      storageError,
+      clearStorageError,
       summary,
       addTransaction,
       deleteTransaction,

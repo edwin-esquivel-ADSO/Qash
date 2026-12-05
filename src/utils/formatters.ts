@@ -23,7 +23,7 @@ export function formatCurrency(amount: number, currency: CurrencyCode = 'COP'): 
 
 export function parseAmountInput(raw: string): number {
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.startsWith('-')) {
+  if (!trimmed || trimmed.includes('-')) {
     return 0;
   }
   let normalized = trimmed.replace(/[^\d.,]/g, '');
@@ -42,14 +42,26 @@ export function parseAmountInput(raw: string): number {
     }
   } else if (hasComma) {
     const parts = normalized.split(',');
-    if (parts.length === 2 && parts[1].length === 3 && parts[0].length > 0) {
+    if (parts.length > 2) {
+      if (parts[0].length > 0 && parts.slice(1).every((p) => p.length === 3)) {
+        normalized = normalized.replace(/,/g, '');
+      } else {
+        return 0;
+      }
+    } else if (parts.length === 2 && parts[1].length === 3 && parts[0].length > 0) {
       normalized = normalized.replace(',', '');
     } else {
       normalized = normalized.replace(',', '.');
     }
   } else if (hasDot) {
     const parts = normalized.split('.');
-    if (parts.length > 2 || (parts.length === 2 && parts[1].length === 3 && parts[0].length > 0)) {
+    if (parts.length > 2) {
+      if (parts[0].length > 0 && parts.slice(1).every((p) => p.length === 3)) {
+        normalized = normalized.replace(/\./g, '');
+      } else {
+        return 0;
+      }
+    } else if (parts.length === 2 && parts[1].length === 3 && parts[0].length > 0) {
       normalized = normalized.replace(/\./g, '');
     }
   }
@@ -59,6 +71,59 @@ export function parseAmountInput(raw: string): number {
     return 0;
   }
   return Math.round(parsed);
+}
+
+/**
+ * Valida una fecha calendario estricta en formato YYYY-MM-DD (sin desbordamiento de días/meses).
+ */
+export function isValidYmdDate(raw: string): boolean {
+  const trimmed = raw.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  return (
+    probe.getUTCFullYear() === year &&
+    probe.getUTCMonth() === month - 1 &&
+    probe.getUTCDate() === day
+  );
+}
+
+/**
+ * Valida una fecha manual ingresada (YYYY-MM-DD o ISO-8601) y retorna su ISO normalizado, o null si es inválida.
+ */
+export function parseStrictDateInput(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    if (!isValidYmdDate(trimmed)) return null;
+    const [y, m, d] = trimmed.split('-').map(Number);
+    return new Date(y, m - 1, d, 12, 0, 0, 0).toISOString();
+  }
+
+  const isoPrefix = /^(\d{4}-\d{2}-\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})?$/.exec(
+    trimmed,
+  );
+  if (!isoPrefix) return null;
+  if (!isValidYmdDate(isoPrefix[1])) return null;
+
+  const hour = Number(isoPrefix[2]);
+  const minute = Number(isoPrefix[3]);
+  const second = isoPrefix[4] !== undefined ? Number(isoPrefix[4]) : 0;
+  if (hour > 23 || minute > 59 || second > 59) return null;
+
+  const parsed = new Date(trimmed.includes(' ') ? trimmed.replace(' ', 'T') : trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toISOString();
+}
+
+export function isValidEmail(raw: string): boolean {
+  const trimmed = raw.trim();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed);
 }
 
 export function formatShortDate(isoDate: string): string {

@@ -139,6 +139,8 @@ export interface IQashStoreActions {
 
 export interface IQashContextValue extends QashSnapshot, IQashStoreActions {
   hydrated: boolean;
+  storageError: string | null;
+  clearStorageError: () => void;
   summary: AccountingSummary;
   filterTransactions: (filters: TransactionFilters) => Transaction[];
   getPaymentsForLoan: (loanId: string) => LoanPayment[];

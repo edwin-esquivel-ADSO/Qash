@@ -11,10 +11,11 @@
 - [Funcionalidades Principales](#-funcionalidades-principales)
 - [Propuesta de Vinculación de Notificaciones (100% Gratuita)](#-propuesta-de-vinculación-de-notificaciones-100-gratuita)
 - [Alcance del Proyecto](#-alcance-del-proyecto)
-- [Stack Tecnológico Propuesto](#-stack-tecnológico-propuesto)
-- [Modelo de Datos Preliminar](#-modelo-de-datos-preliminar)
+- [Stack Tecnológico Implementado](#-stack-tecnológico-implementado)
+- [Modelo de Datos Implementado](#-modelo-de-datos-implementado)
 - [Estructura del Proyecto](#-estructura-del-proyecto)
-- [Backlog y Distribución de Tareas](#-backlog-y-distribución-de-tareas)
+- [Estado Actual del Backlog y Módulos](#-estado-actual-del-backlog-y-módulos)
+- [Comandos de Desarrollo y Pruebas](#-comandos-de-desarrollo-y-pruebas)
 - [Flujo de Trabajo y Buenas Prácticas](#-flujo-de-trabajo-y-buenas-prácticas)
 - [Autores](#-autores)
 
@@ -124,24 +125,23 @@ Uno de los principales diferenciales de **Qash** es capturar movimientos bancari
 
 ---
 
-## 🛠 Stack Tecnológico Propuesto
+## 🛠 Stack Tecnológico Implementado
 
-Para cumplir con el requerimiento de vinculación con notificaciones del teléfono garantizando alto rendimiento y diseño interactivo, se plantean las siguientes alternativas:
+Para garantizar ejecución multiplataforma (Android, iOS y Web) y almacenamiento local confiable offline-first, Qash implementa actualmente:
 
-| Componente | Opción Recomendada (Híbrida/Móvil) | Alternativa Nativa |
+| Componente | Tecnología Implementada | Detalles en el Repositorio |
 | :--- | :--- | :--- |
-| **Frontend Móvil** | **Flutter** (Dart) o **React Native / Expo** | **Android Nativo** (Kotlin + Jetpack Compose) |
-| **Listener de Notificaciones** | Plugin nativo Android (`android.service.notification`) | `NotificationListenerService` directo en Kotlin |
-| **Almacenamiento Local** | SQLite / Hive / Room Database (Offline-first) | Room Database con SQLite |
-| **Estilos & UI** | Material Design 3 / Tailwind-like UI moderna | Material 3 Components |
-| **Control de Versiones** | Git + GitHub | Git + GitHub |
-
-> [!TIP]
-> Si se desarrolla en **Flutter** o **React Native**, la lógica de notificaciones se implementa a través de un módulo nativo en Android (Java/Kotlin) conectado mediante un canal de eventos (`MethodChannel` o Native Module), lo que permite mantener una interfaz moderna y multiplataforma.
+| **App Móvil & Web** | **React Native 0.88 + Expo SDK 58 + TypeScript 7** | `App.tsx`, `app.json`, `tsconfig.json` |
+| **Almacenamiento Local** | **SQLite (`expo-sqlite`) + AsyncStorage / `expo-secure-store`** | Esquema v1 en `src/database/`, PIN con hash PBKDF2/sal en `SecureStore` (`src/utils/pinSecurity.ts`) |
+| **Estilos & UI** | **Tema Claro / Oscuro Dinámico + SVG (`react-native-svg`)** | `src/styles/theme.ts`, `useAppTheme.ts`, `CategoryDonutChart.tsx`, íconos `@expo/vector-icons` |
+| **Seguridad & Biometría** | **`expo-local-authentication` + `expo-crypto` + `expo-secure-store`** | Bloqueo por PIN/biometría en `src/modules/auth/PinLockOverlay.tsx` y `ProfileScreen.tsx` |
+| **Exportación Local** | **`expo-file-system` + `expo-sharing`** | Respaldo JSON y CSV protegido contra CSV injection |
+| **Pruebas Automatizadas** | **Jest 30 + `jest-expo` + Testing Library + `node:sqlite`** | Suite en `src/__tests__/` (`typecheck` + tests unitarios/funcionales) |
+| **Notificaciones Bancarias (Módulo A)** | **`NotificationListenerService` nativo en Kotlin + Regex local** | En revisión (`A4`) y desarrollo (`A5`–`A6`) sin servicios ni pasarelas de pago externas |
 
 ---
 
-## 🗄 Modelo de Datos Preliminar
+## 🗄 Modelo de Datos Implementado
 
 ```mermaid
 erDiagram
@@ -215,49 +215,77 @@ erDiagram
 
 ## 📂 Estructura del Proyecto
 
-```
+```text
 Qash/
-├── .github/                  # Plantillas de issues y pull requests
-├── docs/                     # Documentación técnica, wireframes y diagramas
-│   ├── arquitectura.md
-│   └── regex_bancos.md
-├── src/                      # Código fuente de la aplicación
-│   ├── assets/               # Íconos, imágenes, fuentes
-│   ├── components/           # Componentes visuales reutilizables (Botones, Cards, Modales)
-│   ├── modules/              # Módulos principales del sistema
-│   │   ├── auth/             # Autenticación y perfil
-│   │   ├── dashboard/        # Métricas, balances y gráficos
-│   │   ├── expenses/         # Gastos e ingresos
-│   │   ├── loans/            # Préstamos, intereses y abonos
-│   │   ├── savings/          # Metas de ahorro y presupuestos
-│   │   └── notifications/    # Servicio de captura y parsing de notificaciones
-│   ├── services/             # Lógica de base de datos local y utilidades
-│   └── styles/               # Paletas de color, temas y diseño
-├── .gitignore
-├── LICENSE
-└── README.md
+├── .github/                      # Plantillas de issues y pull requests
+├── docs/                         # Contexto, arquitectura, guía GitFlow y regex bancarios
+├── src/
+│   ├── __tests__/                # Pruebas Jest (esquema SQLite, CRUD, UI funcional, contabilidad)
+│   ├── assets/                   # Logos oficiales (icon, adaptive-icon, splash, favicon) y guías
+│   ├── components/               # Componentes UI reutilizables (QashCard, PrimaryButton, EmptyState, StatusBadge)
+│   ├── context/                  # Estado global y persistencia (QashProvider.tsx)
+│   ├── database/                 # Cliente expo-sqlite, migraciones, esquema y seed inicial (A1)
+│   ├── modules/
+│   │   ├── auth/                 # Perfil, gestión de categorías, exportación y PinLockOverlay (B6)
+│   │   ├── dashboard/            # Dashboard dinámico y gráfico circular SVG por categorías (B2)
+│   │   ├── expenses/             # Modal FAB rápido (<5s) e historial filtrable (B3)
+│   │   ├── loans/                # Préstamos por cobrar/pagar, interés, abonos y saldado (B4)
+│   │   ├── savings/              # Regla automática de ahorro (% o fija) y metas (B5)
+│   │   └── shared/               # Cálculos contables, validación de snapshot y datos semilla
+│   ├── navigation/               # Navegación inferior con FAB central integrado y soporte Web/Móvil (B1)
+│   ├── services/
+│   │   └── transactions/         # Servicio CRUD SQLite e historial filtrable (A2)
+│   ├── styles/                   # Paletas Claro/Oscuro y hook useAppTheme (B1)
+│   ├── types/                    # Contratos TypeScript de modelos y servicios
+│   └── utils/                    # Formateo monetario (parseAmountInput) y seguridad de PIN (pinSecurity)
+├── App.tsx
+├── app.json
+├── jest.config.js
+├── jest.setup.ts
+├── package.json
+└── tsconfig.json
 ```
 
 ---
 
-## 📋 Backlog y Distribución de Tareas
+## 📋 Estado Actual del Backlog y Módulos
 
-A continuación se propone una distribución de módulos para trabajo colaborativo entre **Jose** y **Edwin**:
+### 🔹 Módulo A: Núcleo Financiero, SQLite & Notificaciones (`Jose`)
+- [x] **[A1]** Setup de `expo-sqlite`, contratos TypeScript, esquema relacional offline-first y seed inicial (`src/database/`).
+- [x] **[A2]** Servicio CRUD de transacciones e historial filtrable en SQLite (`src/services/transactions/`).
+- [ ] **[A3]** Motor contable en SQLite (saldo real, regla automática de ahorro, préstamos y metas) — *PR #6 en revisión / ajustes QA*.
+- [ ] **[A4]** Servicio nativo Android (`NotificationListenerService`) + Config Plugin Expo + Bridge RN — *PR #7 en revisión / ajustes QA*.
+- [ ] **[A5]** Parser Regex on-device para Nequi, Daviplata y Bancolombia — *Por hacer*.
+- [ ] **[A6]** Flujo interactivo de confirmación de notificaciones pendientes — *Por hacer*.
 
-### 🔹 Módulo A: Núcleo Financiero & Notificaciones
-- [ ] Implementación del servicio de escucha de notificaciones (`NotificationListenerService`).
-- [ ] Desarrollo de expresiones regulares para parsing de SMS/Push (Nequi, Daviplata, Bancolombia).
-- [ ] Lógica contable: saldo disponible, asignación automática de porcentajes de ahorro.
-- [ ] CRUD y persistencia de Transacciones (Gastos e Ingresos).
+### 🔹 Módulo B: Interfaz Interactiva, Tema Claro/Oscuro & Préstamos (`Edwin`)
+- [x] **[B1]** Sistema de diseño Claro/Oscuro, navegación responsiva con FAB integrado en el dock y logos/assets oficiales (`src/assets/logos/`).
+- [x] **[B2]** Dashboard interactivo con tarjetas de balance, gráfico SVG por categoría y control de notificaciones.
+- [x] **[B3]** Modal FAB de registro rápido (`<5s`) e historial completo con búsqueda, filtro por tipo, categoría y rango de fechas.
+- [x] **[B4]** Módulo de préstamos (por cobrar / por pagar), interés opcional (`%` o monto fijo), abonos parciales expandibles y confirmación de saldado.
+- [x] **[B5]** Distribución automática de ingresos (`%` o suma fija) y metas de ahorro con barra de progreso y aporte desde saldo disponible.
+- [x] **[B6]** Perfil de usuario, categorías personalizadas, bloqueo seguro con PIN en `SecureStore` / biometría y exportación local JSON/CSV.
 
-### 🔹 Módulo B: Interfaz Interactiva & Préstamos
-- [ ] Diseño y maquetación del Dashboard interactivo (tarjetas dinámicas y gráficos).
-- [ ] Módulo completo de Préstamos:
-  - Formulario de préstamo (deudor, monto, tasa de interés opcional).
-  - Lógica de cálculo de interés y amortizaciones/abonos.
-  - Vistas de estado (Pendiente, Abonado, Saldado).
-- [ ] Modal de registro rápido (FAB flotante con ubicación opcional y autocompletado de fecha).
-- [ ] Pantalla de Metas de Ahorro con progreso visual.
+---
+
+## ⚙️ Comandos de Desarrollo y Pruebas
+
+```bash
+# Instalar dependencias
+npm install
+
+# Verificar tipado TypeScript estricto
+npm run typecheck
+
+# Ejecutar suite de pruebas Jest
+npm test -- --no-cache
+
+# Exportar compilado Web (Expo Metro)
+npx expo export --platform web
+
+# Levantar en desarrollo
+npm start
+```
 
 ---
 

@@ -1,5 +1,6 @@
 export type CurrencyCode = 'COP' | 'USD' | 'EUR';
 export type ThemeMode = 'claro' | 'oscuro';
+export type SavingsRuleMode = 'porcentaje' | 'fijo';
 
 export type TransactionType = 'ingreso' | 'gasto';
 export type TransactionOrigin = 'manual' | 'notificacion';
@@ -17,8 +18,10 @@ export interface UserProfile {
   moneda: CurrencyCode;
   tema?: ThemeMode;
   porcentaje_ahorro_default: number;
+  modo_ahorro_default?: SavingsRuleMode;
+  monto_ahorro_default?: number;
   pin_habilitado: boolean;
-  /** @deprecated Solo compatibilidad temporal con Módulo B (AsyncStorage). En SQLite se usa `pin_hash` y no debe exportarse. */
+  /** @deprecated Solo compatibilidad temporal con snapshots antiguos. Nunca se persiste ni se exporta en texto plano. */
   pin_codigo?: string;
   biometria_habilitada: boolean;
   notificaciones_habilitadas: boolean;

@@ -1,14 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { EmptyState } from '../../components/EmptyState';
+import { PrimaryButton } from '../../components/PrimaryButton';
 import { QashCard } from '../../components/QashCard';
 import { StatusBadge } from '../../components/StatusBadge';
 import { useQash } from '../../context/QashProvider';
 import { radii, spacing, typography, type ThemeColors } from '../../styles/theme';
 import { useAppTheme } from '../../styles/useAppTheme';
-import type { TransactionType } from '../../types/models';
-import { formatCurrency, formatShortDate } from '../../utils/formatters';
+import type { Transaction, TransactionType } from '../../types/models';
+import { formatCurrency, formatShortDate, isValidYmdDate } from '../../utils/formatters';
 
 export const HistoryScreen: React.FC = () => {
   const { categories, profile, filterTransactions, deleteTransaction } = useQash();
@@ -18,6 +19,12 @@ export const HistoryScreen: React.FC = () => {
   const [query, setQuery] = useState('');
   const [tipoFilter, setTipoFilter] = useState<TransactionType | 'todos'>('todos');
   const [categoryFilter, setCategoryFilter] = useState<string | undefined>(undefined);
+  const [desde, setDesde] = useState('');
+  const [hasta, setHasta] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<Transaction | null>(null);
+
+  const desdeValid = !desde.trim() || isValidYmdDate(desde.trim());
+  const hastaValid = !hasta.trim() || isValidYmdDate(hasta.trim());
 
   const filtered = useMemo(
     () =>
@@ -25,8 +32,10 @@ export const HistoryScreen: React.FC = () => {
         query,
         tipo: tipoFilter,
         categoria_id: categoryFilter,
+        desde: desde.trim() && desdeValid ? desde.trim() : undefined,
+        hasta: hasta.trim() && hastaValid ? hasta.trim() : undefined,
       }),
-    [filterTransactions, query, tipoFilter, categoryFilter],
+    [filterTransactions, query, tipoFilter, categoryFilter, desde, hasta, desdeValid, hastaValid],
   );
 
   const categoryMap = useMemo(
@@ -40,6 +49,8 @@ export const HistoryScreen: React.FC = () => {
     [filtered],
   );
 
+  const hasDateFilter = Boolean(desde.trim() || hasta.trim());
+
   return (
     <ScrollView
       style={styles.container}
@@ -48,7 +59,7 @@ export const HistoryScreen: React.FC = () => {
     >
       <Text style={styles.title}>Historial de Movimientos</Text>
       <Text style={styles.subtitle}>
-        Busca por concepto o comercio (ej. D1, SENA, Nequi)
+        Busca por concepto, comercio (ej. D1, SENA, Nequi) o rango de fechas
       </Text>
 
       <View style={styles.searchBox}>
@@ -65,6 +76,52 @@ export const HistoryScreen: React.FC = () => {
           <Pressable onPress={() => setQuery('')}>
             <Ionicons name="close-circle" size={18} color={colors.textMuted} />
           </Pressable>
+        )}
+      </View>
+
+      <View style={styles.dateFilterCard}>
+        <View style={styles.dateFilterHeader}>
+          <Text style={styles.dateFilterLabel}>Filtrar por rango de fechas</Text>
+          {hasDateFilter && (
+            <Pressable
+              onPress={() => {
+                setDesde('');
+                setHasta('');
+              }}
+              testID="history-clear-dates-btn"
+            >
+              <Text style={styles.clearDatesText}>Limpiar fechas</Text>
+            </Pressable>
+          )}
+        </View>
+        <View style={styles.dateInputsRow}>
+          <View style={styles.dateInputCol}>
+            <Text style={styles.dateFieldCaption}>Desde</Text>
+            <TextInput
+              value={desde}
+              onChangeText={setDesde}
+              placeholder="YYYY-MM-DD"
+              placeholderTextColor={colors.textMuted}
+              style={[styles.dateInput, !desdeValid && styles.dateInputError]}
+              testID="history-date-desde"
+            />
+          </View>
+          <View style={styles.dateInputCol}>
+            <Text style={styles.dateFieldCaption}>Hasta</Text>
+            <TextInput
+              value={hasta}
+              onChangeText={setHasta}
+              placeholder="YYYY-MM-DD"
+              placeholderTextColor={colors.textMuted}
+              style={[styles.dateInput, !hastaValid && styles.dateInputError]}
+              testID="history-date-hasta"
+            />
+          </View>
+        </View>
+        {(!desdeValid || !hastaValid) && (
+          <Text style={styles.dateErrorText}>
+            Usa formato válido YYYY-MM-DD (ej. 2026-12-01).
+          </Text>
         )}
       </View>
 
@@ -110,7 +167,9 @@ export const HistoryScreen: React.FC = () => {
       </ScrollView>
 
       <View style={styles.summaryStrip}>
-        <Text style={styles.summaryCount}>{filtered.length} movimientos</Text>
+        <Text style={styles.summaryCount}>
+          {filtered.length} {filtered.length === 1 ? 'movimiento' : 'movimientos'}
+        </Text>
         <Text
           style={[
             styles.summaryNet,
@@ -176,8 +235,9 @@ export const HistoryScreen: React.FC = () => {
                         tone={tx.origen === 'notificacion' ? 'info' : 'neutral'}
                       />
                       <Pressable
-                        onPress={() => deleteTransaction(tx.id)}
+                        onPress={() => setDeleteTarget(tx)}
                         accessibilityLabel={`Eliminar ${tx.descripcion}`}
+                        testID={`history-delete-btn-${tx.id}`}
                       >
                         <Ionicons name="trash-outline" size={16} color={colors.textMuted} />
                       </Pressable>
@@ -198,6 +258,44 @@ export const HistoryScreen: React.FC = () => {
           })}
         </View>
       )}
+
+      <Modal
+        visible={Boolean(deleteTarget)}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setDeleteTarget(null)}
+      >
+        <View style={styles.backdropCenter}>
+          <View style={styles.dialog}>
+            <Text style={styles.dialogTitle}>¿Eliminar movimiento?</Text>
+            <Text style={styles.dialogDesc}>
+              Se eliminará "{deleteTarget?.descripcion}" por{' '}
+              {formatCurrency(deleteTarget?.monto ?? 0, profile.moneda)}. Esta acción no se puede
+              deshacer.
+            </Text>
+            <View style={styles.dialogActions}>
+              <PrimaryButton
+                label="Cancelar"
+                variant="secondary"
+                onPress={() => setDeleteTarget(null)}
+                style={{ flex: 1 }}
+              />
+              <PrimaryButton
+                label="Eliminar"
+                variant="danger"
+                onPress={() => {
+                  if (deleteTarget) {
+                    deleteTransaction(deleteTarget.id);
+                    setDeleteTarget(null);
+                  }
+                }}
+                style={{ flex: 1 }}
+                testID="history-delete-confirm-btn"
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 };
@@ -210,7 +308,7 @@ const createStyles = (colors: ThemeColors) =>
     },
     content: {
       padding: spacing.lg,
-      paddingBottom: 110,
+      paddingBottom: spacing.xxxl,
       gap: spacing.md,
     },
     title: {
@@ -236,6 +334,58 @@ const createStyles = (colors: ThemeColors) =>
       flex: 1,
       color: colors.textPrimary,
       ...typography.body,
+    },
+    dateFilterCard: {
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.borderSoft,
+      borderRadius: radii.md,
+      padding: spacing.md,
+      gap: spacing.sm,
+    },
+    dateFilterHeader: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+    },
+    dateFilterLabel: {
+      ...typography.caption,
+      color: colors.textSecondary,
+      fontWeight: '600',
+    },
+    clearDatesText: {
+      ...typography.micro,
+      color: colors.accent,
+      fontWeight: '700',
+    },
+    dateInputsRow: {
+      flexDirection: 'row',
+      gap: spacing.sm,
+    },
+    dateInputCol: {
+      flex: 1,
+      gap: 4,
+    },
+    dateFieldCaption: {
+      ...typography.micro,
+      color: colors.textMuted,
+    },
+    dateInput: {
+      backgroundColor: colors.background,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radii.sm,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs + 2,
+      color: colors.textPrimary,
+      ...typography.caption,
+    },
+    dateInputError: {
+      borderColor: colors.expense,
+    },
+    dateErrorText: {
+      ...typography.micro,
+      color: colors.expense,
     },
     typeRow: {
       flexDirection: 'row',
@@ -355,5 +505,35 @@ const createStyles = (colors: ThemeColors) =>
     savingsTagText: {
       ...typography.micro,
       color: colors.savings,
+    },
+    backdropCenter: {
+      flex: 1,
+      backgroundColor: colors.backdrop,
+      justifyContent: 'center',
+      padding: spacing.lg,
+    },
+    dialog: {
+      backgroundColor: colors.surface,
+      borderRadius: radii.xl,
+      padding: spacing.lg,
+      gap: spacing.md,
+      borderWidth: 1,
+      borderColor: colors.border,
+      width: '100%',
+      maxWidth: 440,
+      alignSelf: 'center',
+    },
+    dialogTitle: {
+      ...typography.h2,
+      color: colors.textPrimary,
+    },
+    dialogDesc: {
+      ...typography.body,
+      color: colors.textSecondary,
+    },
+    dialogActions: {
+      flexDirection: 'row',
+      gap: spacing.sm,
+      marginTop: spacing.xs,
     },
   });

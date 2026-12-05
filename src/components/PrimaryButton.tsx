@@ -63,7 +63,14 @@ export const PrimaryButton: React.FC<PrimaryButtonProps> = ({
         style,
       ]}
     >
-      <Text style={[typography.h3, variantText[variant]]}>{label}</Text>
+      <Text
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.85}
+        style={[typography.h3, variantText[variant]]}
+      >
+        {label}
+      </Text>
     </Pressable>
   );
 };

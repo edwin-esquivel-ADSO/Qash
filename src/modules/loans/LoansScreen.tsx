@@ -9,6 +9,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { EmptyState } from '../../components/EmptyState';
 import { PrimaryButton } from '../../components/PrimaryButton';
 import { QashCard } from '../../components/QashCard';
@@ -21,8 +22,11 @@ import {
   calculateLoanTotal,
   formatCurrency,
   formatShortDate,
+  isValidYmdDate,
   parseAmountInput,
 } from '../../utils/formatters';
+
+const MAX_LOAN_INTEREST_PERCENT = 500;
 
 export const LoansScreen: React.FC = () => {
   const {
@@ -35,10 +39,12 @@ export const LoansScreen: React.FC = () => {
     getPaymentsForLoan,
   } = useQash();
   const { colors } = useAppTheme();
+  const insets = useSafeAreaInsets();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
   const [directionFilter, setDirectionFilter] = useState<'todos' | LoanDirection>('todos');
   const [statusFilter, setStatusFilter] = useState<'todos' | LoanStatus>('todos');
+  const [expandedPayments, setExpandedPayments] = useState<Record<string, boolean>>({});
 
   const [createOpen, setCreateOpen] = useState(false);
   const [tipo, setTipo] = useState<LoanDirection>('por_cobrar');
@@ -55,6 +61,8 @@ export const LoansScreen: React.FC = () => {
   const [abonoNota, setAbonoNota] = useState('');
   const [abonoError, setAbonoError] = useState<string | null>(null);
 
+  const [settleTarget, setSettleTarget] = useState<Loan | null>(null);
+
   const filteredLoans = useMemo(
     () =>
       loans.filter((loan) => {
@@ -66,8 +74,54 @@ export const LoansScreen: React.FC = () => {
   );
 
   const parsedPrincipal = parseAmountInput(montoRaw);
-  const parsedInterestVal = Number.parseFloat(interesRaw.replace(',', '.')) || 0;
-  const previewTotal = calculateLoanTotal(parsedPrincipal, modoInteres, parsedInterestVal);
+
+  const parseInterestInput = (): { valid: boolean; value: number; error?: string } => {
+    if (modoInteres === 'ninguno') {
+      return { valid: true, value: 0 };
+    }
+    const trimmed = interesRaw.trim();
+    if (!trimmed) {
+      return { valid: true, value: 0 };
+    }
+    if (trimmed.includes('-')) {
+      return { valid: false, value: 0, error: 'El interés no puede ser negativo.' };
+    }
+    if (modoInteres === 'fijo') {
+      const fixedVal = parseAmountInput(trimmed);
+      if (fixedVal <= 0) {
+        return {
+          valid: false,
+          value: 0,
+          error: 'Ingresa un monto fijo de interés válido mayor a 0.',
+        };
+      }
+      return { valid: true, value: fixedVal };
+    }
+    const normalizedRate = trimmed.replace(',', '.');
+    if (!/^\d+(\.\d+)?$/.test(normalizedRate)) {
+      return {
+        valid: false,
+        value: 0,
+        error: 'Ingresa una tasa porcentual válida (ej. 10 o 12.5).',
+      };
+    }
+    const rate = Number.parseFloat(normalizedRate);
+    if (!Number.isFinite(rate) || rate < 0 || rate > MAX_LOAN_INTEREST_PERCENT) {
+      return {
+        valid: false,
+        value: 0,
+        error: `La tasa de interés debe estar entre 0% y ${MAX_LOAN_INTEREST_PERCENT}%.`,
+      };
+    }
+    return { valid: true, value: rate };
+  };
+
+  const parsedInterestInfo = parseInterestInput();
+  const previewTotal = calculateLoanTotal(
+    parsedPrincipal,
+    modoInteres,
+    parsedInterestInfo.valid ? parsedInterestInfo.value : 0,
+  );
 
   const handleCreateLoan = () => {
     if (!contacto.trim()) {
@@ -78,13 +132,21 @@ export const LoansScreen: React.FC = () => {
       setCreateError('Ingresa un monto válido mayor a 0.');
       return;
     }
+    if (!parsedInterestInfo.valid) {
+      setCreateError(parsedInterestInfo.error ?? 'Valor de interés inválido.');
+      return;
+    }
+    if (fechaPactada.trim() && !isValidYmdDate(fechaPactada.trim())) {
+      setCreateError('Fecha pactada inválida. Usa formato YYYY-MM-DD (ej. 2026-12-30).');
+      return;
+    }
 
     addLoan({
       tipo,
       contacto_nombre: contacto,
       monto_inicial: parsedPrincipal,
       modo_interes: modoInteres,
-      tasa_o_valor_interes: modoInteres === 'ninguno' ? 0 : Math.max(0, parsedInterestVal),
+      tasa_o_valor_interes: parsedInterestInfo.value,
       fecha_pactada: fechaPactada.trim() || undefined,
       observaciones: observaciones.trim() || undefined,
     });
@@ -201,6 +263,8 @@ export const LoansScreen: React.FC = () => {
         <View style={styles.list}>
           {filteredLoans.map((loan) => {
             const payments = getPaymentsForLoan(loan.id);
+            const isExpanded = Boolean(expandedPayments[loan.id]);
+            const visiblePayments = isExpanded ? payments : payments.slice(0, 3);
             const paidAmount = Math.max(0, loan.total_a_pagar - loan.saldo_pendiente);
             const progressPct =
               loan.total_a_pagar > 0
@@ -279,13 +343,31 @@ export const LoansScreen: React.FC = () => {
                 {payments.length > 0 && (
                   <View style={styles.paymentsList}>
                     <Text style={styles.paymentsTitle}>Historial de abonos ({payments.length}):</Text>
-                    {payments.slice(0, 3).map((p) => (
+                    {visiblePayments.map((p) => (
                       <Text key={p.id} style={styles.paymentItem}>
                         • {formatCurrency(p.monto_abonado, profile.moneda)} ·{' '}
                         {formatShortDate(p.fecha_abono)}
                         {p.nota ? ` (${p.nota})` : ''}
                       </Text>
                     ))}
+                    {payments.length > 3 && (
+                      <Pressable
+                        onPress={() =>
+                          setExpandedPayments((prev) => ({
+                            ...prev,
+                            [loan.id]: !isExpanded,
+                          }))
+                        }
+                        style={styles.togglePaymentsBtn}
+                        testID={`loan-toggle-payments-${loan.id}`}
+                      >
+                        <Text style={styles.togglePaymentsText}>
+                          {isExpanded
+                            ? 'Mostrar menos'
+                            : `Ver todos (${payments.length} abonos)`}
+                        </Text>
+                      </Pressable>
+                    )}
                   </View>
                 )}
 
@@ -306,7 +388,7 @@ export const LoansScreen: React.FC = () => {
                     <PrimaryButton
                       label="Marcar Saldado"
                       variant="primary"
-                      onPress={() => settleLoan(loan.id)}
+                      onPress={() => setSettleTarget(loan)}
                       style={{ flex: 1 }}
                       testID={`loan-settle-btn-${loan.id}`}
                     />
@@ -320,7 +402,12 @@ export const LoansScreen: React.FC = () => {
 
       <Modal visible={createOpen} animationType="slide" transparent onRequestClose={() => setCreateOpen(false)}>
         <View style={styles.backdrop}>
-          <View style={styles.sheet}>
+          <View
+            style={[
+              styles.sheet,
+              { paddingBottom: Math.max(spacing.xl, insets.bottom + spacing.md) },
+            ]}
+          >
             <View style={styles.sheetHeader}>
               <Text style={styles.sheetTitle}>Nuevo Préstamo</Text>
               <Pressable onPress={() => setCreateOpen(false)}>
@@ -346,7 +433,10 @@ export const LoansScreen: React.FC = () => {
               <Text style={styles.label}>A nombre de quién</Text>
               <TextInput
                 value={contacto}
-                onChangeText={setContacto}
+                onChangeText={(val) => {
+                  setContacto(val);
+                  if (createError) setCreateError(null);
+                }}
                 placeholder="Ej. Juan Pérez"
                 placeholderTextColor={colors.textMuted}
                 style={styles.input}
@@ -356,7 +446,10 @@ export const LoansScreen: React.FC = () => {
               <Text style={styles.label}>Monto ({profile.moneda})</Text>
               <TextInput
                 value={montoRaw}
-                onChangeText={setMontoRaw}
+                onChangeText={(val) => {
+                  setMontoRaw(val);
+                  if (createError) setCreateError(null);
+                }}
                 placeholder="Ej. 100000"
                 placeholderTextColor={colors.textMuted}
                 keyboardType="numeric"
@@ -373,7 +466,10 @@ export const LoansScreen: React.FC = () => {
                 ] as const).map(([mode, label]) => (
                   <Pressable
                     key={mode}
-                    onPress={() => setModoInteres(mode)}
+                    onPress={() => {
+                      setModoInteres(mode);
+                      if (createError) setCreateError(null);
+                    }}
                     style={[styles.pillSmall, modoInteres === mode && styles.pillSmallActive]}
                   >
                     <Text style={styles.pillSmallText}>{label}</Text>
@@ -388,7 +484,10 @@ export const LoansScreen: React.FC = () => {
                   </Text>
                   <TextInput
                     value={interesRaw}
-                    onChangeText={setInteresRaw}
+                    onChangeText={(val) => {
+                      setInteresRaw(val);
+                      if (createError) setCreateError(null);
+                    }}
                     placeholder={modoInteres === 'porcentaje' ? 'Ej. 10' : 'Ej. 15000'}
                     placeholderTextColor={colors.textMuted}
                     keyboardType="numeric"
@@ -410,10 +509,14 @@ export const LoansScreen: React.FC = () => {
               <Text style={styles.label}>Fecha pactada (Opcional)</Text>
               <TextInput
                 value={fechaPactada}
-                onChangeText={setFechaPactada}
+                onChangeText={(val) => {
+                  setFechaPactada(val);
+                  if (createError) setCreateError(null);
+                }}
                 placeholder="Ej. 2026-12-30"
                 placeholderTextColor={colors.textMuted}
                 style={styles.input}
+                testID="loan-date-input"
               />
 
               <Text style={styles.label}>Observaciones (Opcional)</Text>
@@ -426,13 +529,22 @@ export const LoansScreen: React.FC = () => {
               />
 
               {createError && <Text style={styles.errorText}>{createError}</Text>}
+            </ScrollView>
 
+            <View style={styles.sheetFooter}>
+              <PrimaryButton
+                label="Cancelar"
+                variant="secondary"
+                onPress={() => setCreateOpen(false)}
+                style={{ flex: 1 }}
+              />
               <PrimaryButton
                 label="Guardar Préstamo"
                 onPress={handleCreateLoan}
+                style={{ flex: 1 }}
                 testID="loan-save-btn"
               />
-            </ScrollView>
+            </View>
           </View>
         </View>
       </Modal>
@@ -490,6 +602,44 @@ export const LoansScreen: React.FC = () => {
           </View>
         </View>
       </Modal>
+
+      <Modal
+        visible={Boolean(settleTarget)}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setSettleTarget(null)}
+      >
+        <View style={styles.backdropCenter}>
+          <View style={styles.dialog}>
+            <Text style={styles.sheetTitle}>¿Marcar préstamo como saldado?</Text>
+            <Text style={styles.subtitle}>
+              Se registrará un abono final por{' '}
+              {formatCurrency(settleTarget?.saldo_pendiente ?? 0, profile.moneda)} para{' '}
+              {settleTarget?.contacto_nombre}. Esta acción no se puede revertir.
+            </Text>
+            <View style={styles.loanActions}>
+              <PrimaryButton
+                label="Cancelar"
+                variant="secondary"
+                onPress={() => setSettleTarget(null)}
+                style={{ flex: 1 }}
+              />
+              <PrimaryButton
+                label="Confirmar Saldado"
+                variant="primary"
+                onPress={() => {
+                  if (settleTarget) {
+                    settleLoan(settleTarget.id);
+                    setSettleTarget(null);
+                  }
+                }}
+                style={{ flex: 1 }}
+                testID="loan-settle-confirm-btn"
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 };
@@ -502,7 +652,7 @@ const createStyles = (colors: ThemeColors) =>
     },
     content: {
       padding: spacing.lg,
-      paddingBottom: 110,
+      paddingBottom: spacing.xxxl,
       gap: spacing.md,
     },
     headerRow: {
@@ -643,7 +793,7 @@ const createStyles = (colors: ThemeColors) =>
       backgroundColor: colors.background,
       padding: spacing.sm,
       borderRadius: radii.sm,
-      gap: 2,
+      gap: 4,
     },
     paymentsTitle: {
       ...typography.micro,
@@ -653,6 +803,15 @@ const createStyles = (colors: ThemeColors) =>
     paymentItem: {
       ...typography.caption,
       color: colors.textPrimary,
+    },
+    togglePaymentsBtn: {
+      marginTop: 4,
+      alignSelf: 'flex-start',
+    },
+    togglePaymentsText: {
+      ...typography.micro,
+      color: colors.accent,
+      fontWeight: '700',
     },
     loanActions: {
       flexDirection: 'row',
@@ -674,11 +833,19 @@ const createStyles = (colors: ThemeColors) =>
       backgroundColor: colors.surface,
       borderTopLeftRadius: radii.xl,
       borderTopRightRadius: radii.xl,
-      padding: spacing.lg,
+      paddingHorizontal: spacing.lg,
+      paddingTop: spacing.lg,
       maxHeight: '90%',
       width: '100%',
       maxWidth: 680,
       alignSelf: 'center',
+    },
+    sheetFooter: {
+      flexDirection: 'row',
+      gap: spacing.md,
+      paddingTop: spacing.md,
+      borderTopWidth: 1,
+      borderTopColor: colors.borderSoft,
     },
     dialog: {
       backgroundColor: colors.surface,
@@ -703,7 +870,7 @@ const createStyles = (colors: ThemeColors) =>
     },
     modalBody: {
       gap: spacing.md,
-      paddingBottom: spacing.lg,
+      paddingBottom: spacing.md,
     },
     segmentRow: {
       flexDirection: 'row',

@@ -9,12 +9,18 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { PrimaryButton } from '../../components/PrimaryButton';
 import { useQash } from '../../context/QashProvider';
 import { radii, spacing, typography, type ThemeColors } from '../../styles/theme';
 import { useAppTheme } from '../../styles/useAppTheme';
-import type { TransactionType } from '../../types/models';
-import { formatCurrency, formatShortDate, parseAmountInput } from '../../utils/formatters';
+import type { SavingsRuleMode, TransactionType } from '../../types/models';
+import {
+  formatCurrency,
+  formatShortDate,
+  parseAmountInput,
+  parseStrictDateInput,
+} from '../../utils/formatters';
 
 interface QuickTransactionModalProps {
   visible: boolean;
@@ -29,6 +35,7 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
 }) => {
   const { categories, profile, addTransaction } = useQash();
   const { colors } = useAppTheme();
+  const insets = useSafeAreaInsets();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
   const [tipo, setTipo] = useState<TransactionType>(initialType);
@@ -38,7 +45,16 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
   const [categoriaId, setCategoriaId] = useState('');
   const [fechaIso, setFechaIso] = useState(() => new Date().toISOString());
   const [editingDate, setEditingDate] = useState(false);
-  const [savingsPercent, setSavingsPercent] = useState(profile.porcentaje_ahorro_default);
+
+  const [savingsMode, setSavingsMode] = useState<SavingsRuleMode>(
+    profile.modo_ahorro_default ?? 'porcentaje',
+  );
+  const [savingsPercentRaw, setSavingsPercentRaw] = useState(
+    String(profile.porcentaje_ahorro_default),
+  );
+  const [savingsFixedRaw, setSavingsFixedRaw] = useState(
+    profile.monto_ahorro_default ? String(profile.monto_ahorro_default) : '',
+  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const filteredCategories = useMemo(
@@ -54,10 +70,22 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
       setUbicacion('');
       setFechaIso(new Date().toISOString());
       setEditingDate(false);
-      setSavingsPercent(profile.porcentaje_ahorro_default);
+      setSavingsMode(profile.modo_ahorro_default ?? 'porcentaje');
+      setSavingsPercentRaw(String(profile.porcentaje_ahorro_default));
+      setSavingsFixedRaw(
+        profile.monto_ahorro_default && profile.monto_ahorro_default > 0
+          ? String(profile.monto_ahorro_default)
+          : '',
+      );
       setErrorMsg(null);
     }
-  }, [visible, initialType, profile.porcentaje_ahorro_default]);
+  }, [
+    visible,
+    initialType,
+    profile.porcentaje_ahorro_default,
+    profile.modo_ahorro_default,
+    profile.monto_ahorro_default,
+  ]);
 
   useEffect(() => {
     if (filteredCategories.length > 0 && !filteredCategories.some((c) => c.id === categoriaId)) {
@@ -66,8 +94,22 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
   }, [filteredCategories, categoriaId, tipo]);
 
   const parsedAmount = parseAmountInput(montoRaw);
+  const parsedPercentNum = Number.parseFloat(savingsPercentRaw.replace(',', '.'));
+  const validPercent =
+    savingsPercentRaw.trim() === ''
+      ? 0
+      : Number.isFinite(parsedPercentNum) && parsedPercentNum >= 0 && parsedPercentNum <= 100
+        ? parsedPercentNum
+        : null;
+  const parsedFixedSavings =
+    savingsFixedRaw.trim() === '' ? 0 : parseAmountInput(savingsFixedRaw);
+
   const savingsAmount =
-    tipo === 'ingreso' ? Math.round((parsedAmount * savingsPercent) / 100) : 0;
+    tipo === 'ingreso'
+      ? savingsMode === 'fijo'
+        ? Math.min(parsedAmount, parsedFixedSavings)
+        : Math.round((parsedAmount * (validPercent ?? 0)) / 100)
+      : 0;
   const availableNet = Math.max(0, parsedAmount - savingsAmount);
 
   const handleSave = () => {
@@ -80,10 +122,29 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
       return;
     }
 
-    const parsedDate = new Date(fechaIso);
-    const validDateIso = Number.isNaN(parsedDate.getTime())
-      ? new Date().toISOString()
-      : parsedDate.toISOString();
+    const validDateIso = parseStrictDateInput(fechaIso);
+    if (!validDateIso) {
+      setErrorMsg('Fecha inválida. Usa formato YYYY-MM-DD o ISO válido (ej. 2026-12-04T14:30).');
+      return;
+    }
+
+    if (tipo === 'ingreso') {
+      if (savingsMode === 'porcentaje') {
+        if (validPercent === null) {
+          setErrorMsg('El porcentaje de ahorro debe estar entre 0% y 100%.');
+          return;
+        }
+      } else {
+        if (savingsFixedRaw.trim() !== '' && savingsFixedRaw.includes('-')) {
+          setErrorMsg('El monto fijo de ahorro no puede ser negativo.');
+          return;
+        }
+        if (parsedFixedSavings > parsedAmount) {
+          setErrorMsg('El monto fijo de ahorro no puede superar el ingreso total.');
+          return;
+        }
+      }
+    }
 
     addTransaction({
       categoria_id: categoriaId,
@@ -101,7 +162,12 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.backdrop}>
-        <View style={styles.sheet}>
+        <View
+          style={[
+            styles.sheet,
+            { paddingBottom: Math.max(spacing.xl, insets.bottom + spacing.md) },
+          ]}
+        >
           <View style={styles.sheetHeader}>
             <Text style={styles.sheetTitle}>Registro Rápido</Text>
             <Pressable onPress={onClose} accessibilityLabel="Cerrar modal">
@@ -200,47 +266,115 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
                 {editingDate ? (
                   <TextInput
                     value={fechaIso}
-                    onChangeText={setFechaIso}
-                    placeholder="YYYY-MM-DDTHH:mm:ss.sssZ"
+                    onChangeText={(val) => {
+                      setFechaIso(val);
+                      if (errorMsg) setErrorMsg(null);
+                    }}
+                    placeholder="YYYY-MM-DD o YYYY-MM-DDTHH:mm:ssZ"
                     placeholderTextColor={colors.textMuted}
                     style={styles.input}
+                    testID="quick-date-input"
                   />
                 ) : (
                   <Text style={styles.autoDateValue}>{formatShortDate(fechaIso)}</Text>
                 )}
               </View>
-              <Pressable onPress={() => setEditingDate((prev) => !prev)}>
+              <Pressable
+                onPress={() => setEditingDate((prev) => !prev)}
+                testID="quick-date-toggle"
+              >
                 <Text style={styles.editLink}>{editingDate ? 'Listo' : 'Editar'}</Text>
               </Pressable>
             </View>
 
             {tipo === 'ingreso' && (
               <View style={styles.savingsBox}>
-                <Text style={styles.fieldLabel}>Distribución automática a Ahorro</Text>
+                <Text style={styles.fieldLabel}>Distribución a Ahorro</Text>
                 <View style={styles.pctRow}>
-                  {[0, 10, 20, 30, 50].map((pct) => (
-                    <Pressable
-                      key={pct}
-                      onPress={() => setSavingsPercent(pct)}
+                  <Pressable
+                    onPress={() => setSavingsMode('porcentaje')}
+                    style={[styles.pctChip, savingsMode === 'porcentaje' && styles.pctChipActive]}
+                    testID="quick-savings-mode-pct"
+                  >
+                    <Text
                       style={[
-                        styles.pctChip,
-                        savingsPercent === pct && styles.pctChipActive,
+                        styles.pctText,
+                        savingsMode === 'porcentaje' && styles.pctTextActive,
                       ]}
                     >
-                      <Text
-                        style={[
-                          styles.pctText,
-                          savingsPercent === pct && styles.pctTextActive,
-                        ]}
-                      >
-                        {pct}%
-                      </Text>
-                    </Pressable>
-                  ))}
+                      % Porcentaje
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => setSavingsMode('fijo')}
+                    style={[styles.pctChip, savingsMode === 'fijo' && styles.pctChipActive]}
+                    testID="quick-savings-mode-fixed"
+                  >
+                    <Text
+                      style={[styles.pctText, savingsMode === 'fijo' && styles.pctTextActive]}
+                    >
+                      $ Monto fijo
+                    </Text>
+                  </Pressable>
                 </View>
+
+                {savingsMode === 'porcentaje' ? (
+                  <>
+                    <View style={styles.pctRow}>
+                      {[0, 10, 20, 30, 50].map((pct) => (
+                        <Pressable
+                          key={pct}
+                          onPress={() => {
+                            setSavingsPercentRaw(String(pct));
+                            if (errorMsg) setErrorMsg(null);
+                          }}
+                          style={[
+                            styles.pctChip,
+                            validPercent === pct && styles.pctChipActive,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.pctText,
+                              validPercent === pct && styles.pctTextActive,
+                            ]}
+                          >
+                            {pct}%
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                    <TextInput
+                      value={savingsPercentRaw}
+                      onChangeText={(val) => {
+                        setSavingsPercentRaw(val);
+                        if (errorMsg) setErrorMsg(null);
+                      }}
+                      placeholder="Porcentaje personalizado (0 - 100)"
+                      placeholderTextColor={colors.textMuted}
+                      keyboardType="numeric"
+                      style={styles.input}
+                      testID="quick-savings-custom-pct"
+                    />
+                  </>
+                ) : (
+                  <TextInput
+                    value={savingsFixedRaw}
+                    onChangeText={(val) => {
+                      setSavingsFixedRaw(val);
+                      if (errorMsg) setErrorMsg(null);
+                    }}
+                    placeholder="Monto fijo a ahorrar (ej. 50000)"
+                    placeholderTextColor={colors.textMuted}
+                    keyboardType="numeric"
+                    style={styles.input}
+                    testID="quick-savings-custom-fixed"
+                  />
+                )}
+
                 <View style={styles.splitPreview}>
                   <Text style={styles.splitLine}>
-                    Ahorro ({savingsPercent}%):{' '}
+                    Ahorro ({savingsMode === 'porcentaje' ? `${validPercent ?? 0}%` : 'Fijo'}):{' '}
                     <Text style={{ color: colors.savings, fontWeight: '700' }}>
                       {formatCurrency(savingsAmount, profile.moneda)}
                     </Text>
@@ -256,18 +390,18 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
             )}
 
             {errorMsg && <Text style={styles.errorText}>{errorMsg}</Text>}
-
-            <View style={styles.footerBtns}>
-              <PrimaryButton label="Cancelar" variant="secondary" onPress={onClose} style={{ flex: 1 }} />
-              <PrimaryButton
-                label={tipo === 'gasto' ? 'Guardar Gasto' : 'Guardar Ingreso'}
-                variant="primary"
-                onPress={handleSave}
-                style={{ flex: 1 }}
-                testID="quick-save-btn"
-              />
-            </View>
           </ScrollView>
+
+          <View style={styles.footerBtns}>
+            <PrimaryButton label="Cancelar" variant="secondary" onPress={onClose} style={{ flex: 1 }} />
+            <PrimaryButton
+              label={tipo === 'gasto' ? 'Guardar Gasto' : 'Guardar Ingreso'}
+              variant="primary"
+              onPress={handleSave}
+              style={{ flex: 1 }}
+              testID="quick-save-btn"
+            />
+          </View>
         </View>
       </View>
     </Modal>
@@ -285,7 +419,8 @@ const createStyles = (colors: ThemeColors) =>
       backgroundColor: colors.surface,
       borderTopLeftRadius: radii.xl,
       borderTopRightRadius: radii.xl,
-      padding: spacing.lg,
+      paddingHorizontal: spacing.lg,
+      paddingTop: spacing.lg,
       maxHeight: '90%',
       width: '100%',
       maxWidth: 680,
@@ -305,7 +440,7 @@ const createStyles = (colors: ThemeColors) =>
     },
     formBody: {
       gap: spacing.md,
-      paddingBottom: spacing.lg,
+      paddingBottom: spacing.md,
     },
     segmentRow: {
       flexDirection: 'row',
@@ -441,6 +576,8 @@ const createStyles = (colors: ThemeColors) =>
     splitPreview: {
       flexDirection: 'row',
       justifyContent: 'space-between',
+      flexWrap: 'wrap',
+      gap: spacing.sm,
     },
     splitLine: {
       ...typography.caption,
@@ -454,6 +591,8 @@ const createStyles = (colors: ThemeColors) =>
     footerBtns: {
       flexDirection: 'row',
       gap: spacing.md,
-      marginTop: spacing.sm,
+      paddingTop: spacing.md,
+      borderTopWidth: 1,
+      borderTopColor: colors.borderSoft,
     },
   });

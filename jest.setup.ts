@@ -2,6 +2,32 @@ jest.mock('@react-native-async-storage/async-storage', () =>
   require('@react-native-async-storage/async-storage/jest/async-storage-mock'),
 );
 
+jest.mock('expo-crypto', () => {
+  const nodeCrypto = require('crypto');
+  return {
+    CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
+    getRandomBytesAsync: jest.fn(async (length: number) => new Uint8Array(nodeCrypto.randomBytes(length))),
+    digestStringAsync: jest.fn(async (_alg: string, data: string) =>
+      nodeCrypto.createHash('sha256').update(data).digest('hex'),
+    ),
+  };
+});
+
+jest.mock('expo-secure-store', () => {
+  const store = new Map<string, string>();
+  return {
+    __store: store,
+    isAvailableAsync: jest.fn(async () => true),
+    getItemAsync: jest.fn(async (key: string) => (store.has(key) ? store.get(key)! : null)),
+    setItemAsync: jest.fn(async (key: string, value: string) => {
+      store.set(key, value);
+    }),
+    deleteItemAsync: jest.fn(async (key: string) => {
+      store.delete(key);
+    }),
+  };
+});
+
 jest.mock('expo-local-authentication', () => ({
   hasHardwareAsync: jest.fn(async () => true),
   isEnrolledAsync: jest.fn(async () => true),
@@ -14,6 +40,7 @@ jest.mock('expo-file-system', () => ({
     uri: 'file:///cache/qash-respaldo.json',
     create: jest.fn(),
     write: jest.fn(),
+    delete: jest.fn(),
   })),
 }));
 

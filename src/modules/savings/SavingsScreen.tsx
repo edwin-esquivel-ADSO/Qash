@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -16,8 +16,8 @@ import { StatusBadge } from '../../components/StatusBadge';
 import { useQash } from '../../context/QashProvider';
 import { radii, spacing, typography, type ThemeColors } from '../../styles/theme';
 import { useAppTheme } from '../../styles/useAppTheme';
-import type { SavingsGoal } from '../../types/models';
-import { formatCurrency, parseAmountInput } from '../../utils/formatters';
+import type { SavingsGoal, SavingsRuleMode } from '../../types/models';
+import { formatCurrency, isValidYmdDate, parseAmountInput } from '../../utils/formatters';
 
 export const SavingsScreen: React.FC = () => {
   const {
@@ -32,6 +32,18 @@ export const SavingsScreen: React.FC = () => {
   const { colors } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
+  const [ruleMode, setRuleMode] = useState<SavingsRuleMode>(
+    profile.modo_ahorro_default ?? 'porcentaje',
+  );
+  const [customPctRaw, setCustomPctRaw] = useState(String(profile.porcentaje_ahorro_default));
+  const [customFixedRaw, setCustomFixedRaw] = useState(
+    profile.monto_ahorro_default && profile.monto_ahorro_default > 0
+      ? String(profile.monto_ahorro_default)
+      : '',
+  );
+  const [ruleError, setRuleError] = useState<string | null>(null);
+  const [ruleSavedMsg, setRuleSavedMsg] = useState<string | null>(null);
+
   const [goalModalOpen, setGoalModalOpen] = useState(false);
   const [titulo, setTitulo] = useState('');
   const [objetivoRaw, setObjetivoRaw] = useState('');
@@ -43,19 +55,89 @@ export const SavingsScreen: React.FC = () => {
   const [aporteRaw, setAporteRaw] = useState('');
   const [aporteError, setAporteError] = useState<string | null>(null);
 
+  const [deleteGoalTarget, setDeleteGoalTarget] = useState<SavingsGoal | null>(null);
+
+  useEffect(() => {
+    setRuleMode(profile.modo_ahorro_default ?? 'porcentaje');
+    setCustomPctRaw(String(profile.porcentaje_ahorro_default));
+    setCustomFixedRaw(
+      profile.monto_ahorro_default && profile.monto_ahorro_default > 0
+        ? String(profile.monto_ahorro_default)
+        : '',
+    );
+  }, [
+    profile.modo_ahorro_default,
+    profile.porcentaje_ahorro_default,
+    profile.monto_ahorro_default,
+  ]);
+
+  const handleApplyCustomRule = () => {
+    setRuleError(null);
+    if (ruleMode === 'porcentaje') {
+      const normalized = customPctRaw.trim().replace(',', '.');
+      if (!normalized || !/^\d+(\.\d+)?$/.test(normalized)) {
+        setRuleError('Ingresa un porcentaje válido entre 0% y 100%.');
+        return;
+      }
+      const pct = Number.parseFloat(normalized);
+      if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+        setRuleError('El porcentaje de ahorro debe estar entre 0% y 100%.');
+        return;
+      }
+      updateProfile({
+        modo_ahorro_default: 'porcentaje',
+        porcentaje_ahorro_default: Math.round(pct),
+      });
+      setRuleSavedMsg(`Regla aplicada: ${Math.round(pct)}% por cada ingreso.`);
+    } else {
+      if (customFixedRaw.includes('-')) {
+        setRuleError('El monto fijo no puede ser negativo.');
+        return;
+      }
+      const fixedAmount = parseAmountInput(customFixedRaw);
+      if (fixedAmount <= 0) {
+        setRuleError('Ingresa un monto fijo válido mayor a 0.');
+        return;
+      }
+      updateProfile({
+        modo_ahorro_default: 'fijo',
+        monto_ahorro_default: fixedAmount,
+      });
+      setRuleSavedMsg(
+        `Regla aplicada: ${formatCurrency(fixedAmount, profile.moneda)} fijos por ingreso.`,
+      );
+    }
+    setTimeout(() => setRuleSavedMsg(null), 2500);
+  };
+
   const handleCreateGoal = () => {
     const target = parseAmountInput(objetivoRaw);
-    const initial = parseAmountInput(inicialRaw);
     if (!titulo.trim()) {
       setGoalError('Ingresa un nombre para tu meta.');
       return;
     }
     if (target <= 0) {
-      setGoalError('Ingresa un monto objetivo mayor a 0.');
+      setGoalError('Ingresa un monto objetivo válido mayor a 0.');
       return;
     }
+    if (inicialRaw.trim()) {
+      if (inicialRaw.includes('-')) {
+        setGoalError('El aporte inicial no puede ser negativo.');
+        return;
+      }
+      const initialCheck = parseAmountInput(inicialRaw);
+      if (initialCheck <= 0 && inicialRaw.trim() !== '0') {
+        setGoalError('Ingresa un aporte inicial numérico válido.');
+        return;
+      }
+    }
+    const initial = inicialRaw.trim() ? parseAmountInput(inicialRaw) : 0;
     if (initial > summary.saldo_disponible) {
       setGoalError('El aporte inicial supera tu saldo disponible actual.');
+      return;
+    }
+    if (fechaLimite.trim() && !isValidYmdDate(fechaLimite.trim())) {
+      setGoalError('Fecha límite inválida. Usa formato YYYY-MM-DD (ej. 2027-06-01).');
       return;
     }
     addSavingsGoal({
@@ -100,7 +182,7 @@ export const SavingsScreen: React.FC = () => {
         <View style={{ flex: 1 }}>
           <Text style={styles.title}>Ahorro y Metas</Text>
           <Text style={styles.subtitle}>
-            Define cuánto de cada ingreso va para tu ahorro
+            Define qué porcentaje o monto fijo de cada ingreso va para tu ahorro
           </Text>
         </View>
         <PrimaryButton
@@ -134,22 +216,110 @@ export const SavingsScreen: React.FC = () => {
         </View>
 
         <Text style={styles.ruleTitle}>
-          Regla automática por defecto al recibir ingresos: {profile.porcentaje_ahorro_default}%
+          Regla automática por defecto:{' '}
+          {(profile.modo_ahorro_default ?? 'porcentaje') === 'fijo'
+            ? `${formatCurrency(profile.monto_ahorro_default ?? 0, profile.moneda)} fijos`
+            : `${profile.porcentaje_ahorro_default}%`}
         </Text>
+
         <View style={styles.pctRow}>
-          {[0, 10, 15, 20, 30, 40, 50].map((pct) => {
-            const active = profile.porcentaje_ahorro_default === pct;
-            return (
-              <Pressable
-                key={pct}
-                onPress={() => updateProfile({ porcentaje_ahorro_default: pct })}
-                style={[styles.pctChip, active && styles.pctChipActive]}
-              >
-                <Text style={[styles.pctText, active && styles.pctTextActive]}>{pct}%</Text>
-              </Pressable>
-            );
-          })}
+          <Pressable
+            onPress={() => {
+              setRuleMode('porcentaje');
+              setRuleError(null);
+            }}
+            style={[styles.pctChip, ruleMode === 'porcentaje' && styles.pctChipActive]}
+            testID="savings-rule-mode-pct"
+          >
+            <Text style={[styles.pctText, ruleMode === 'porcentaje' && styles.pctTextActive]}>
+              % Porcentaje
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              setRuleMode('fijo');
+              setRuleError(null);
+            }}
+            style={[styles.pctChip, ruleMode === 'fijo' && styles.pctChipActive]}
+            testID="savings-rule-mode-fixed"
+          >
+            <Text style={[styles.pctText, ruleMode === 'fijo' && styles.pctTextActive]}>
+              $ Monto fijo
+            </Text>
+          </Pressable>
         </View>
+
+        {ruleMode === 'porcentaje' ? (
+          <>
+            <View style={styles.pctRow}>
+              {[0, 10, 15, 20, 30, 40, 50].map((pct) => {
+                const active =
+                  (profile.modo_ahorro_default ?? 'porcentaje') === 'porcentaje' &&
+                  profile.porcentaje_ahorro_default === pct;
+                return (
+                  <Pressable
+                    key={pct}
+                    onPress={() => {
+                      setCustomPctRaw(String(pct));
+                      setRuleError(null);
+                      updateProfile({
+                        modo_ahorro_default: 'porcentaje',
+                        porcentaje_ahorro_default: pct,
+                      });
+                    }}
+                    style={[styles.pctChip, active && styles.pctChipActive]}
+                  >
+                    <Text style={[styles.pctText, active && styles.pctTextActive]}>{pct}%</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <View style={styles.customRuleRow}>
+              <TextInput
+                value={customPctRaw}
+                onChangeText={(val) => {
+                  setCustomPctRaw(val);
+                  if (ruleError) setRuleError(null);
+                }}
+                placeholder="Otro % (ej. 25)"
+                placeholderTextColor={colors.textMuted}
+                keyboardType="numeric"
+                style={[styles.input, styles.customRuleInput]}
+                testID="savings-custom-pct-input"
+              />
+              <PrimaryButton
+                label="Aplicar %"
+                variant="secondary"
+                onPress={handleApplyCustomRule}
+                testID="savings-apply-rule-btn"
+              />
+            </View>
+          </>
+        ) : (
+          <View style={styles.customRuleRow}>
+            <TextInput
+              value={customFixedRaw}
+              onChangeText={(val) => {
+                setCustomFixedRaw(val);
+                if (ruleError) setRuleError(null);
+              }}
+              placeholder="Monto fijo (ej. 100000)"
+              placeholderTextColor={colors.textMuted}
+              keyboardType="numeric"
+              style={[styles.input, styles.customRuleInput]}
+              testID="savings-custom-fixed-input"
+            />
+            <PrimaryButton
+              label="Aplicar $"
+              variant="secondary"
+              onPress={handleApplyCustomRule}
+              testID="savings-apply-rule-btn"
+            />
+          </View>
+        )}
+
+        {ruleError && <Text style={styles.errorText}>{ruleError}</Text>}
+        {ruleSavedMsg && <Text style={styles.successText}>{ruleSavedMsg}</Text>}
       </QashCard>
 
       <Text style={styles.sectionTitle}>Tus Metas Financieras</Text>
@@ -186,8 +356,12 @@ export const SavingsScreen: React.FC = () => {
                       <Text style={styles.goalMeta}>
                         {formatCurrency(goal.monto_actual, profile.moneda)} de{' '}
                         {formatCurrency(goal.monto_objetivo, profile.moneda)}
-                        {goal.fecha_limite ? ` · Meta: ${goal.fecha_limite}` : ''}
                       </Text>
+                      {goal.fecha_limite && (
+                        <Text style={styles.goalDeadline} numberOfLines={1}>
+                          Fecha límite: {goal.fecha_limite}
+                        </Text>
+                      )}
                     </View>
                   </View>
                   {completed ? (
@@ -222,9 +396,10 @@ export const SavingsScreen: React.FC = () => {
                     testID={`goal-contribute-btn-${goal.id}`}
                   />
                   <Pressable
-                    onPress={() => deleteSavingsGoal(goal.id)}
+                    onPress={() => setDeleteGoalTarget(goal)}
                     style={styles.deleteBtn}
                     accessibilityLabel={`Eliminar meta ${goal.titulo}`}
+                    testID={`goal-delete-btn-${goal.id}`}
                   >
                     <Ionicons name="trash-outline" size={18} color={colors.textMuted} />
                   </Pressable>
@@ -246,7 +421,10 @@ export const SavingsScreen: React.FC = () => {
             <Text style={styles.cardTitle}>Nueva Meta de Ahorro</Text>
             <TextInput
               value={titulo}
-              onChangeText={setTitulo}
+              onChangeText={(val) => {
+                setTitulo(val);
+                if (goalError) setGoalError(null);
+              }}
               placeholder="Ej. Fondo de emergencia, Moto..."
               placeholderTextColor={colors.textMuted}
               style={styles.input}
@@ -254,7 +432,10 @@ export const SavingsScreen: React.FC = () => {
             />
             <TextInput
               value={objetivoRaw}
-              onChangeText={setObjetivoRaw}
+              onChangeText={(val) => {
+                setObjetivoRaw(val);
+                if (goalError) setGoalError(null);
+              }}
               placeholder="Monto objetivo (ej. 1000000)"
               placeholderTextColor={colors.textMuted}
               keyboardType="numeric"
@@ -263,7 +444,10 @@ export const SavingsScreen: React.FC = () => {
             />
             <TextInput
               value={inicialRaw}
-              onChangeText={setInicialRaw}
+              onChangeText={(val) => {
+                setInicialRaw(val);
+                if (goalError) setGoalError(null);
+              }}
               placeholder="Aporte inicial opcional (ej. 50000)"
               placeholderTextColor={colors.textMuted}
               keyboardType="numeric"
@@ -271,10 +455,14 @@ export const SavingsScreen: React.FC = () => {
             />
             <TextInput
               value={fechaLimite}
-              onChangeText={setFechaLimite}
-              placeholder="Fecha límite opcional (ej. 2027-06-01)"
+              onChangeText={(val) => {
+                setFechaLimite(val);
+                if (goalError) setGoalError(null);
+              }}
+              placeholder="Fecha límite opcional (YYYY-MM-DD)"
               placeholderTextColor={colors.textMuted}
               style={styles.input}
+              testID="goal-date-input"
             />
             {goalError && <Text style={styles.errorText}>{goalError}</Text>}
             <View style={styles.goalActions}>
@@ -339,6 +527,43 @@ export const SavingsScreen: React.FC = () => {
           </View>
         </View>
       </Modal>
+
+      <Modal
+        visible={Boolean(deleteGoalTarget)}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setDeleteGoalTarget(null)}
+      >
+        <View style={styles.backdropCenter}>
+          <View style={styles.dialog}>
+            <Text style={styles.cardTitle}>¿Eliminar meta de ahorro?</Text>
+            <Text style={styles.subtitle}>
+              Se eliminará la meta "{deleteGoalTarget?.titulo}" (con{' '}
+              {formatCurrency(deleteGoalTarget?.monto_actual ?? 0, profile.moneda)} acumulados).
+            </Text>
+            <View style={styles.goalActions}>
+              <PrimaryButton
+                label="Cancelar"
+                variant="secondary"
+                onPress={() => setDeleteGoalTarget(null)}
+                style={{ flex: 1 }}
+              />
+              <PrimaryButton
+                label="Eliminar Meta"
+                variant="danger"
+                onPress={() => {
+                  if (deleteGoalTarget) {
+                    deleteSavingsGoal(deleteGoalTarget.id);
+                    setDeleteGoalTarget(null);
+                  }
+                }}
+                style={{ flex: 1 }}
+                testID="goal-delete-confirm-btn"
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 };
@@ -351,7 +576,7 @@ const createStyles = (colors: ThemeColors) =>
     },
     content: {
       padding: spacing.lg,
-      paddingBottom: 110,
+      paddingBottom: spacing.xxxl,
       gap: spacing.md,
     },
     headerRow: {
@@ -421,6 +646,14 @@ const createStyles = (colors: ThemeColors) =>
       color: colors.savings,
       fontWeight: '700',
     },
+    customRuleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+    },
+    customRuleInput: {
+      flex: 1,
+    },
     sectionTitle: {
       ...typography.h2,
       color: colors.textPrimary,
@@ -435,7 +668,7 @@ const createStyles = (colors: ThemeColors) =>
     goalHeader: {
       flexDirection: 'row',
       justifyContent: 'space-between',
-      alignItems: 'center',
+      alignItems: 'flex-start',
       gap: spacing.sm,
     },
     goalLeft: {
@@ -458,6 +691,11 @@ const createStyles = (colors: ThemeColors) =>
     goalMeta: {
       ...typography.caption,
       color: colors.textSecondary,
+    },
+    goalDeadline: {
+      ...typography.micro,
+      color: colors.textMuted,
+      marginTop: 2,
     },
     progressTrack: {
       height: 8,
@@ -510,5 +748,9 @@ const createStyles = (colors: ThemeColors) =>
     errorText: {
       ...typography.caption,
       color: colors.expense,
+    },
+    successText: {
+      ...typography.caption,
+      color: colors.income,
     },
   });

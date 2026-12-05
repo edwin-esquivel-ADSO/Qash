@@ -6,6 +6,12 @@
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
+    "icon": "./src/assets/logos/qash-icon.png",
+    "splash": {
+      "image": "./src/assets/logos/qash-splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0B1220"
+    },
     "platforms": [
       "android",
       "ios",
@@ -15,11 +21,13 @@
       "package": "com.adso.qash",
       "allowBackup": false,
       "adaptiveIcon": {
+        "foregroundImage": "./src/assets/logos/qash-adaptive-icon.png",
         "backgroundColor": "#0B1220"
       }
     },
     "web": {
-      "bundler": "metro"
+      "bundler": "metro",
+      "favicon": "./src/assets/logos/qash-favicon.png"
     },
     "plugins": [
       "expo-sharing",
@@ -30,7 +38,8 @@
         {
           "faceIDPermission": "Permitir a Qash usar Face ID para proteger el acceso a tus finanzas."
         }
-      ]
+      ],
+      "expo-secure-store"
     ]
   }
 }

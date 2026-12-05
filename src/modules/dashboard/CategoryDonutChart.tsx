@@ -45,7 +45,7 @@ export const CategoryDonutChart: React.FC<CategoryDonutChartProps> = ({
             {items.map((item) => {
               const fraction = totalSpent > 0 ? item.total / totalSpent : 0;
               const dashLength = Math.max(0, fraction * circumference);
-              const dashOffset = -cumulativeFraction * circumference;
+              const dashOffset = (0.25 - cumulativeFraction) * circumference;
               cumulativeFraction += fraction;
               const isSelected = selectedId === item.categoria.id;
 
@@ -61,8 +61,6 @@ export const CategoryDonutChart: React.FC<CategoryDonutChartProps> = ({
                   strokeDashoffset={dashOffset}
                   strokeLinecap="butt"
                   fill="none"
-                  rotation={-90}
-                  origin={`${size / 2}, ${size / 2}`}
                 />
               );
             })}

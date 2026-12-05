@@ -187,86 +187,92 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       </View>
 
       {/* Banner interactivo de notificaciones detectadas */}
-      {firstPending ? (
-        <QashCard style={styles.notifCard}>
-          <View style={styles.notifHeader}>
-            <View style={styles.notifTitleWrap}>
-              <Ionicons name="notifications-outline" size={18} color={colors.accent} />
-              <Text style={styles.notifTitle}>
-                Notificación {firstPending.app_origen.toUpperCase()} detectada (Gratis)
-              </Text>
+      {profile.notificaciones_habilitadas &&
+        (firstPending ? (
+          <QashCard style={styles.notifCard}>
+            <View style={styles.notifHeader}>
+              <View style={styles.notifTitleWrap}>
+                <Ionicons name="notifications-outline" size={18} color={colors.accent} />
+                <Text style={styles.notifTitle}>
+                  Notificación {firstPending.app_origen.toUpperCase()} detectada (Gratis)
+                </Text>
+              </View>
+              <StatusBadge
+                label={`${pendingNotifications.length} ${pendingNotifications.length === 1 ? 'pendiente' : 'pendientes'}`}
+                tone="info"
+              />
             </View>
-            <StatusBadge label={`${pendingNotifications.length} pendiente`} tone="info" />
-          </View>
-          <Text style={styles.notifRaw}>{firstPending.texto_original}</Text>
-          <Text style={styles.notifAmount}>
-            {firstPending.tipo === 'gasto' ? '-' : '+'}
-            {formatCurrency(firstPending.monto, profile.moneda)}
-          </Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>
-            {pendingCategories.map((cat) => {
-              const active = activeCategoryForNotif === cat.id;
-              return (
+            <Text style={styles.notifRaw}>{firstPending.texto_original}</Text>
+            <Text style={styles.notifAmount}>
+              {firstPending.tipo === 'gasto' ? '-' : '+'}
+              {formatCurrency(firstPending.monto, profile.moneda)}
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>
+              {pendingCategories.map((cat) => {
+                const active = activeCategoryForNotif === cat.id;
+                return (
+                  <Pressable
+                    key={cat.id}
+                    onPress={() => setSelectedNotifCategory(cat.id)}
+                    style={[
+                      styles.catChip,
+                      active && { borderColor: cat.color, backgroundColor: colors.surfaceMuted },
+                    ]}
+                  >
+                    <Text style={styles.catChipText}>{cat.nombre}</Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+            <View style={styles.notifActions}>
+              <PrimaryButton
+                label="Descartar"
+                variant="ghost"
+                onPress={() => dismissPendingNotification(firstPending.id)}
+                style={styles.notifDismissBtn}
+              />
+              <PrimaryButton
+                label="Confirmar con 1 toque"
+                variant="primary"
+                onPress={() => {
+                  if (activeCategoryForNotif) {
+                    confirmPendingNotification(
+                      firstPending.id,
+                      activeCategoryForNotif,
+                      firstPending.comercio_o_contacto,
+                    );
+                  }
+                }}
+                style={styles.notifConfirmBtn}
+                testID="confirm-notification-btn"
+              />
+            </View>
+          </QashCard>
+        ) : (
+          <QashCard style={styles.notifEmptyCard}>
+            <View style={styles.notifHeader}>
+              <View style={styles.notifTitleWrap}>
+                <Ionicons name="notifications-outline" size={18} color={colors.primary} />
+                <Text style={styles.notifTitle}>Escucha de notificaciones lista (Android)</Text>
+              </View>
+              {__DEV__ && (
                 <Pressable
-                  key={cat.id}
-                  onPress={() => setSelectedNotifCategory(cat.id)}
-                  style={[
-                    styles.catChip,
-                    active && { borderColor: cat.color, backgroundColor: colors.surfaceMuted },
-                  ]}
+                  onPress={() =>
+                    simulateIncomingNotification({
+                      app_origen: 'nequi',
+                      tipo: 'gasto',
+                      monto: 22000,
+                      comercio_o_contacto: 'D1 Barrio',
+                      texto_original: 'Nequi: Enviaste $22.000 a D1 Barrio.',
+                    })
+                  }
                 >
-                  <Text style={styles.catChipText}>{cat.nombre}</Text>
+                  <Text style={styles.simLink}>Simular alerta</Text>
                 </Pressable>
-              );
-            })}
-          </ScrollView>
-          <View style={styles.notifActions}>
-            <PrimaryButton
-              label="Descartar"
-              variant="ghost"
-              onPress={() => dismissPendingNotification(firstPending.id)}
-              style={styles.notifBtn}
-            />
-            <PrimaryButton
-              label="Confirmar con 1 toque"
-              variant="primary"
-              onPress={() => {
-                if (activeCategoryForNotif) {
-                  confirmPendingNotification(
-                    firstPending.id,
-                    activeCategoryForNotif,
-                    firstPending.comercio_o_contacto,
-                  );
-                }
-              }}
-              style={styles.notifBtn}
-              testID="confirm-notification-btn"
-            />
-          </View>
-        </QashCard>
-      ) : (
-        <QashCard style={styles.notifEmptyCard}>
-          <View style={styles.notifHeader}>
-            <View style={styles.notifTitleWrap}>
-              <Ionicons name="notifications-outline" size={18} color={colors.primary} />
-              <Text style={styles.notifTitle}>Escucha de notificaciones lista (Android)</Text>
+              )}
             </View>
-            <Pressable
-              onPress={() =>
-                simulateIncomingNotification({
-                  app_origen: 'nequi',
-                  tipo: 'gasto',
-                  monto: 22000,
-                  comercio_o_contacto: 'D1 Barrio',
-                  texto_original: 'Nequi: Enviaste $22.000 a D1 Barrio.',
-                })
-              }
-            >
-              <Text style={styles.simLink}>Simular alerta</Text>
-            </Pressable>
-          </View>
-        </QashCard>
-      )}
+          </QashCard>
+        ))}
 
       {/* Gráfico por categorías */}
       <QashCard>
@@ -520,11 +526,16 @@ const createStyles = (colors: ThemeColors) =>
     },
     notifActions: {
       flexDirection: 'row',
+      alignItems: 'center',
       gap: spacing.sm,
       marginTop: spacing.xs,
     },
-    notifBtn: {
+    notifDismissBtn: {
+      paddingHorizontal: spacing.md,
+    },
+    notifConfirmBtn: {
       flex: 1,
+      paddingHorizontal: spacing.md,
     },
     simLink: {
       ...typography.caption,

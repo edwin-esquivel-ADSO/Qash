@@ -1,34 +1,185 @@
 import type {
   AccountingSummary,
+  Category,
   Loan,
   LoanPayment,
+  PendingNotificationItem,
   QashSnapshot,
+  SavingsGoal,
   Transaction,
+  UserProfile,
 } from '../../types/models';
 import type { TransactionFilters } from '../../types/services';
 
-/**
- * Adaptador temporal de cálculos para Módulo B.
- * Se mantiene bajo src/modules/shared/ para evitar colisiones con src/services/accounting/ (Módulo A).
- */
-export function isValidSnapshot(value: unknown): value is QashSnapshot {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as Partial<QashSnapshot>;
-  return Boolean(
-    candidate.profile &&
-      typeof candidate.profile.id === 'string' &&
-      typeof candidate.profile.nombre === 'string' &&
-      Array.isArray(candidate.categories) &&
-      Array.isArray(candidate.transactions) &&
-      Array.isArray(candidate.loans) &&
-      Array.isArray(candidate.loanPayments) &&
-      Array.isArray(candidate.savingsGoals) &&
-      Array.isArray(candidate.pendingNotifications),
+const VALID_CURRENCIES = new Set(['COP', 'USD', 'EUR']);
+const VALID_THEMES = new Set(['claro', 'oscuro']);
+const VALID_TX_TYPES = new Set(['ingreso', 'gasto']);
+const VALID_ORIGINS = new Set(['manual', 'notificacion']);
+const VALID_LOAN_DIRS = new Set(['por_cobrar', 'por_pagar']);
+const VALID_INTEREST_MODES = new Set(['ninguno', 'porcentaje', 'fijo']);
+const VALID_LOAN_STATUS = new Set(['pendiente', 'abonado', 'saldado']);
+const VALID_NOTIF_SOURCES = new Set(['nequi', 'daviplata', 'bancolombia']);
+
+function isNonEmptyString(v: unknown): v is string {
+  return typeof v === 'string' && v.trim().length > 0;
+}
+
+function isPositiveFinite(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0;
+}
+
+function isNonNegativeFinite(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0;
+}
+
+function isValidProfile(candidate: unknown): candidate is UserProfile {
+  if (!candidate || typeof candidate !== 'object') return false;
+  const p = candidate as Partial<UserProfile>;
+  if (!isNonEmptyString(p.id) || typeof p.nombre !== 'string' || typeof p.email !== 'string') {
+    return false;
+  }
+  if (!p.moneda || !VALID_CURRENCIES.has(p.moneda)) return false;
+  if (p.tema !== undefined && !VALID_THEMES.has(p.tema)) return false;
+  if (
+    typeof p.porcentaje_ahorro_default !== 'number' ||
+    !Number.isFinite(p.porcentaje_ahorro_default) ||
+    p.porcentaje_ahorro_default < 0 ||
+    p.porcentaje_ahorro_default > 100
+  ) {
+    return false;
+  }
+  if (
+    typeof p.pin_habilitado !== 'boolean' ||
+    typeof p.biometria_habilitada !== 'boolean' ||
+    typeof p.notificaciones_habilitadas !== 'boolean'
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isValidCategory(c: unknown): c is Category {
+  if (!c || typeof c !== 'object') return false;
+  const item = c as Partial<Category>;
+  return (
+    isNonEmptyString(item.id) &&
+    typeof item.nombre === 'string' &&
+    Boolean(item.tipo && VALID_TX_TYPES.has(item.tipo)) &&
+    typeof item.icono === 'string' &&
+    typeof item.color === 'string'
+  );
+}
+
+function isValidTransaction(t: unknown): t is Transaction {
+  if (!t || typeof t !== 'object') return false;
+  const item = t as Partial<Transaction>;
+  if (
+    !isNonEmptyString(item.id) ||
+    !isNonEmptyString(item.usuario_id) ||
+    !isNonEmptyString(item.categoria_id) ||
+    !isPositiveFinite(item.monto) ||
+    !item.tipo ||
+    !VALID_TX_TYPES.has(item.tipo) ||
+    typeof item.descripcion !== 'string' ||
+    typeof item.fecha_registro !== 'string' ||
+    !item.origen ||
+    !VALID_ORIGINS.has(item.origen)
+  ) {
+    return false;
+  }
+  if (item.ahorro_asignado !== undefined && !isNonNegativeFinite(item.ahorro_asignado)) {
+    return false;
+  }
+  return true;
+}
+
+function isValidLoan(l: unknown): l is Loan {
+  if (!l || typeof l !== 'object') return false;
+  const item = l as Partial<Loan>;
+  return (
+    isNonEmptyString(item.id) &&
+    isNonEmptyString(item.usuario_id) &&
+    Boolean(item.tipo && VALID_LOAN_DIRS.has(item.tipo)) &&
+    typeof item.contacto_nombre === 'string' &&
+    isPositiveFinite(item.monto_inicial) &&
+    Boolean(item.modo_interes && VALID_INTEREST_MODES.has(item.modo_interes)) &&
+    isNonNegativeFinite(item.tasa_o_valor_interes) &&
+    isNonNegativeFinite(item.total_a_pagar) &&
+    isNonNegativeFinite(item.saldo_pendiente) &&
+    Boolean(item.estado && VALID_LOAN_STATUS.has(item.estado)) &&
+    typeof item.fecha_creacion === 'string'
+  );
+}
+
+function isValidLoanPayment(p: unknown): p is LoanPayment {
+  if (!p || typeof p !== 'object') return false;
+  const item = p as Partial<LoanPayment>;
+  return (
+    isNonEmptyString(item.id) &&
+    isNonEmptyString(item.prestamo_id) &&
+    isPositiveFinite(item.monto_abonado) &&
+    typeof item.fecha_abono === 'string'
+  );
+}
+
+function isValidSavingsGoal(g: unknown): g is SavingsGoal {
+  if (!g || typeof g !== 'object') return false;
+  const item = g as Partial<SavingsGoal>;
+  return (
+    isNonEmptyString(item.id) &&
+    isNonEmptyString(item.usuario_id) &&
+    typeof item.titulo === 'string' &&
+    isPositiveFinite(item.monto_objetivo) &&
+    isNonNegativeFinite(item.monto_actual) &&
+    typeof item.icono === 'string' &&
+    typeof item.color === 'string'
+  );
+}
+
+function isValidPendingNotification(n: unknown): n is PendingNotificationItem {
+  if (!n || typeof n !== 'object') return false;
+  const item = n as Partial<PendingNotificationItem>;
+  return (
+    isNonEmptyString(item.id) &&
+    Boolean(item.app_origen && VALID_NOTIF_SOURCES.has(item.app_origen)) &&
+    Boolean(item.tipo && VALID_TX_TYPES.has(item.tipo)) &&
+    isPositiveFinite(item.monto) &&
+    typeof item.texto_original === 'string' &&
+    typeof item.fecha_detectada === 'string'
   );
 }
 
 /**
- * Calcula el resumen financiero garantizando que los prestamos por cobrar
+ * Adaptador temporal de cálculos para Módulo B.
+ * Valida estrictamente tipos, booleanos, enums y números finitos antes de hidratar.
+ */
+export function isValidSnapshot(value: unknown): value is QashSnapshot {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Partial<QashSnapshot>;
+  if (!isValidProfile(candidate.profile)) return false;
+  if (
+    !Array.isArray(candidate.categories) ||
+    !Array.isArray(candidate.transactions) ||
+    !Array.isArray(candidate.loans) ||
+    !Array.isArray(candidate.loanPayments) ||
+    !Array.isArray(candidate.savingsGoals) ||
+    !Array.isArray(candidate.pendingNotifications)
+  ) {
+    return false;
+  }
+
+  return (
+    candidate.categories.every(isValidCategory) &&
+    candidate.transactions.every(isValidTransaction) &&
+    candidate.loans.every(isValidLoan) &&
+    candidate.loanPayments.every(isValidLoanPayment) &&
+    candidate.savingsGoals.every(isValidSavingsGoal) &&
+    candidate.pendingNotifications.every(isValidPendingNotification)
+  );
+}
+
+/**
+ * Calcula el resumen financiero garantizando que los préstamos por cobrar
  * pendientes NO inflen el saldo disponible hasta registrar abonos o saldarlos.
  */
 export function computeAccountingSummary(snapshot: QashSnapshot): AccountingSummary {
@@ -37,19 +188,25 @@ export function computeAccountingSummary(snapshot: QashSnapshot): AccountingSumm
   let ahorro_desde_ingresos = 0;
 
   for (const tx of snapshot.transactions) {
+    const safeMonto = Number.isFinite(tx.monto) && tx.monto > 0 ? tx.monto : 0;
     if (tx.tipo === 'ingreso') {
-      total_ingresos += tx.monto;
-      ahorro_desde_ingresos += Math.min(tx.monto, Math.max(0, tx.ahorro_asignado ?? 0));
+      total_ingresos += safeMonto;
+      const safeAhorro = Number.isFinite(tx.ahorro_asignado) ? (tx.ahorro_asignado ?? 0) : 0;
+      ahorro_desde_ingresos += Math.min(safeMonto, Math.max(0, safeAhorro));
     } else {
-      total_gastos += tx.monto;
+      total_gastos += safeMonto;
     }
   }
 
   const paymentsByLoan = new Map<string, number>();
   for (const payment of snapshot.loanPayments) {
+    const safeAbono =
+      Number.isFinite(payment.monto_abonado) && payment.monto_abonado > 0
+        ? payment.monto_abonado
+        : 0;
     paymentsByLoan.set(
       payment.prestamo_id,
-      (paymentsByLoan.get(payment.prestamo_id) ?? 0) + payment.monto_abonado,
+      (paymentsByLoan.get(payment.prestamo_id) ?? 0) + safeAbono,
     );
   }
 
@@ -59,24 +216,25 @@ export function computeAccountingSummary(snapshot: QashSnapshot): AccountingSumm
 
   for (const loan of snapshot.loans) {
     const paid = paymentsByLoan.get(loan.id) ?? 0;
+    const initial = Number.isFinite(loan.monto_inicial) ? loan.monto_inicial : 0;
+    const pending = Number.isFinite(loan.saldo_pendiente) ? loan.saldo_pendiente : 0;
     if (loan.tipo === 'por_cobrar') {
-      // El dinero prestado salio de caja; solo regresa conforme llegan abonos.
-      netLoansCash += -loan.monto_inicial + paid;
+      netLoansCash += -initial + paid;
       if (loan.estado !== 'saldado') {
-        total_por_cobrar += loan.saldo_pendiente;
+        total_por_cobrar += pending;
       }
     } else {
-      // Deuda recibida sumo al efectivo y disminuye al pagarse.
-      netLoansCash += loan.monto_inicial - paid;
+      netLoansCash += initial - paid;
       if (loan.estado !== 'saldado') {
-        total_por_pagar += loan.saldo_pendiente;
+        total_por_pagar += pending;
       }
     }
   }
 
-  const totalEnMetas = snapshot.savingsGoals.reduce((acc, g) => acc + g.monto_actual, 0);
-  // Si el usuario aporta a metas por encima de lo reservado automaticamente,
-  // ese excedente se traslada desde el saldo disponible al fondo de ahorro.
+  const totalEnMetas = snapshot.savingsGoals.reduce(
+    (acc, g) => acc + (Number.isFinite(g.monto_actual) ? Math.max(0, g.monto_actual) : 0),
+    0,
+  );
   const trasladosAdicionales = Math.max(0, totalEnMetas - ahorro_desde_ingresos);
   const saldo_ahorro = ahorro_desde_ingresos + trasladosAdicionales;
   const saldo_disponible =
@@ -113,11 +271,30 @@ export function applyLoanPayment(
   };
 }
 
+function parseFilterBoundaryMs(raw: string, endOfDay: boolean): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (ymd) {
+    const year = Number(ymd[1]);
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    const dt = endOfDay
+      ? new Date(year, month - 1, day, 23, 59, 59, 999)
+      : new Date(year, month - 1, day, 0, 0, 0, 0);
+    return Number.isNaN(dt.getTime()) ? null : dt.getTime();
+  }
+  const dt = new Date(trimmed);
+  return Number.isNaN(dt.getTime()) ? null : dt.getTime();
+}
+
 export function filterTransactionsList(
   transactions: Transaction[],
   filters: TransactionFilters,
 ): Transaction[] {
   const query = filters.query?.trim().toLowerCase() ?? '';
+  const desdeMs = filters.desde ? parseFilterBoundaryMs(filters.desde, false) : null;
+  const hastaMs = filters.hasta ? parseFilterBoundaryMs(filters.hasta, true) : null;
 
   return transactions
     .filter((tx) => {
@@ -127,10 +304,11 @@ export function filterTransactionsList(
       if (filters.categoria_id && tx.categoria_id !== filters.categoria_id) {
         return false;
       }
-      if (filters.desde && tx.fecha_registro < filters.desde) {
+      const txMs = new Date(tx.fecha_registro).getTime();
+      if (desdeMs !== null && (!Number.isFinite(txMs) || txMs < desdeMs)) {
         return false;
       }
-      if (filters.hasta && tx.fecha_registro > filters.hasta) {
+      if (hastaMs !== null && (!Number.isFinite(txMs) || txMs > hastaMs)) {
         return false;
       }
       if (query) {
