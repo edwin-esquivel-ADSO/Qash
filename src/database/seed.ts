@@ -10,6 +10,8 @@ export const DEFAULT_USER_PROFILE: UserProfile = {
   moneda: 'COP',
   tema: 'claro',
   porcentaje_ahorro_default: 20,
+  modo_ahorro_default: 'porcentaje',
+  monto_ahorro_default: 0,
   pin_habilitado: false,
   biometria_habilitada: false,
   notificaciones_habilitadas: true,
@@ -36,9 +38,10 @@ export async function seedInitialData(db: IQashDatabase): Promise<void> {
   await db.runAsync(
     `INSERT OR IGNORE INTO usuarios (
       id, nombre, email, moneda, tema, porcentaje_ahorro_default,
+      modo_ahorro_default, monto_ahorro_default,
       pin_habilitado, pin_hash, biometria_habilitada, notificaciones_habilitadas,
       created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       DEFAULT_USER_PROFILE.id,
       DEFAULT_USER_PROFILE.nombre,
@@ -46,6 +49,8 @@ export async function seedInitialData(db: IQashDatabase): Promise<void> {
       DEFAULT_USER_PROFILE.moneda,
       DEFAULT_USER_PROFILE.tema ?? 'claro',
       DEFAULT_USER_PROFILE.porcentaje_ahorro_default,
+      DEFAULT_USER_PROFILE.modo_ahorro_default ?? 'porcentaje',
+      DEFAULT_USER_PROFILE.monto_ahorro_default ?? 0,
       DEFAULT_USER_PROFILE.pin_habilitado ? 1 : 0,
       null,
       DEFAULT_USER_PROFILE.biometria_habilitada ? 1 : 0,

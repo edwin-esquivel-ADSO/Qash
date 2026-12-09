@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const PRAGMA_STATEMENTS = [
   'PRAGMA foreign_keys = ON;',
@@ -115,7 +115,49 @@ export const MIGRATION_V1_STATEMENTS = [
     ON metas_ahorro (usuario_id);`,
 ] as const;
 
+export const MIGRATION_V2_STATEMENTS = [
+  `ALTER TABLE usuarios
+   ADD COLUMN modo_ahorro_default TEXT NOT NULL DEFAULT 'porcentaje'
+   CHECK (modo_ahorro_default IN ('porcentaje', 'fijo'));`,
+  `ALTER TABLE usuarios
+   ADD COLUMN monto_ahorro_default INTEGER NOT NULL DEFAULT 0
+   CHECK (monto_ahorro_default >= 0);`,
+  `ALTER TABLE metas_ahorro
+   ADD COLUMN monto_desde_disponible INTEGER NOT NULL DEFAULT 0
+   CHECK (monto_desde_disponible >= 0 AND monto_desde_disponible <= monto_actual);`,
+  `UPDATE metas_ahorro
+   SET monto_desde_disponible = MIN(
+     monto_actual,
+     MAX(
+       0,
+       MAX(
+         0,
+         COALESCE(
+           (SELECT SUM(m_tot.monto_actual)
+            FROM metas_ahorro m_tot
+            WHERE m_tot.usuario_id = metas_ahorro.usuario_id),
+           0
+         ) - COALESCE(
+           (SELECT SUM(COALESCE(t.ahorro_asignado, 0))
+            FROM transacciones t
+            WHERE t.usuario_id = metas_ahorro.usuario_id AND t.tipo = 'ingreso'),
+           0
+         )
+       ) - COALESCE(
+         (SELECT SUM(m_prev.monto_actual)
+          FROM metas_ahorro m_prev
+          WHERE m_prev.usuario_id = metas_ahorro.usuario_id AND m_prev.rowid < metas_ahorro.rowid),
+         0
+       )
+     )
+   )
+   WHERE monto_actual > 0;`,
+] as const;
+
 export const DATABASE_MIGRATIONS: ReadonlyArray<{
   version: number;
   statements: readonly string[];
-}> = [{ version: 1, statements: MIGRATION_V1_STATEMENTS }];
+}> = [
+  { version: 1, statements: MIGRATION_V1_STATEMENTS },
+  { version: 2, statements: MIGRATION_V2_STATEMENTS },
+];
