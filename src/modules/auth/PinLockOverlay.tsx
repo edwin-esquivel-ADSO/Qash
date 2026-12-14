@@ -8,22 +8,27 @@ import { useAppTheme } from '../../styles/useAppTheme';
 import {
   clearPinLockoutState,
   loadPinLockoutState,
+  MAX_PIN_ATTEMPTS_BEFORE_LOCK,
+  recordPinFailureAttempt,
   savePinLockoutState,
   verifyStoredPin,
 } from '../../utils/pinSecurity';
 
 interface PinLockOverlayProps {
+  userId: string;
+  userName?: string;
   biometriaEnabled?: boolean;
   onUnlock: () => void;
+  onSwitchAccount?: () => void;
   onBiometricPromptStateChange?: (active: boolean) => void;
 }
 
-const MAX_ATTEMPTS = 5;
-const LOCKOUT_MS = 30_000;
-
 export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
+  userId,
+  userName,
   biometriaEnabled = false,
   onUnlock,
+  onSwitchAccount,
   onBiometricPromptStateChange,
 }) => {
   const { colors } = useAppTheme();
@@ -38,25 +43,38 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
 
   useEffect(() => {
     let active = true;
+    setStateLoaded(false);
+    setPinInput('');
+    setErrorMsg(null);
     (async () => {
-      const persisted = await loadPinLockoutState();
-      if (!active) return;
-      const now = Date.now();
-      setFailedAttempts(persisted.failedAttempts);
-      if (persisted.lockedUntil > now) {
-        setLockedUntil(persisted.lockedUntil);
-        const secs = Math.ceil((persisted.lockedUntil - now) / 1000);
-        setErrorMsg(`Demasiados intentos. Espera ${secs}s para intentar de nuevo.`);
-      } else if (persisted.lockedUntil > 0) {
-        setLockedUntil(0);
-        await savePinLockoutState({ failedAttempts: persisted.failedAttempts, lockedUntil: 0 });
+      try {
+        const persisted = await loadPinLockoutState(userId);
+        if (!active) return;
+        const now = Date.now();
+        setFailedAttempts(persisted.failedAttempts);
+        if (persisted.lockedUntil > now) {
+          setLockedUntil(persisted.lockedUntil);
+          const secs = Math.ceil((persisted.lockedUntil - now) / 1000);
+          setErrorMsg(`Demasiados intentos. Espera ${secs}s para intentar de nuevo.`);
+        } else if (persisted.lockedUntil > 0) {
+          setLockedUntil(0);
+          await savePinLockoutState({ failedAttempts: persisted.failedAttempts, lockedUntil: 0 }, userId);
+        } else {
+          setLockedUntil(0);
+        }
+        if (active) {
+          setStateLoaded(true);
+        }
+      } catch {
+        if (active) {
+          setErrorMsg('No se pudo leer el estado de bloqueo seguro.');
+        }
       }
-      setStateLoaded(true);
     })();
     return () => {
       active = false;
     };
-  }, []);
+  }, [userId]);
 
   const handleCheck = async () => {
     if (!stateLoaded || checking) return;
@@ -69,35 +87,43 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
 
     setChecking(true);
     try {
-      const ok = await verifyStoredPin(pinInput.trim());
+      const ok = await verifyStoredPin(pinInput.trim(), userId);
       if (ok) {
         setErrorMsg(null);
         setFailedAttempts(0);
         setLockedUntil(0);
         setPinInput('');
-        await clearPinLockoutState();
+        await clearPinLockoutState(userId);
         onUnlock();
         return;
       }
 
-      const nextAttempts = failedAttempts + 1;
-      if (nextAttempts >= MAX_ATTEMPTS) {
-        const nextLockedUntil = now + LOCKOUT_MS;
-        setLockedUntil(nextLockedUntil);
-        setFailedAttempts(0);
-        await savePinLockoutState({ failedAttempts: 0, lockedUntil: nextLockedUntil });
-        setErrorMsg('Demasiados intentos fallidos. Bloqueado por 30 segundos.');
+      const failure = await recordPinFailureAttempt(userId);
+      setFailedAttempts(failure.failedAttempts);
+      if (failure.lockedUntil > Date.now()) {
+        setLockedUntil(failure.lockedUntil);
+        setErrorMsg(
+          `Demasiados intentos fallidos (${failure.failedAttempts}). Bloqueado por ${failure.lockDurationSeconds} segundos.`,
+        );
       } else {
-        setFailedAttempts(nextAttempts);
-        await savePinLockoutState({ failedAttempts: nextAttempts, lockedUntil: 0 });
-        setErrorMsg(`PIN incorrecto (${nextAttempts}/${MAX_ATTEMPTS}).`);
+        setLockedUntil(0);
+        setErrorMsg(`PIN incorrecto (${failure.failedAttempts}/${MAX_PIN_ATTEMPTS_BEFORE_LOCK}).`);
       }
+    } catch {
+      setErrorMsg('No se pudo validar el PIN en el almacenamiento seguro del dispositivo.');
     } finally {
       setChecking(false);
     }
   };
 
   const handleBiometric = async () => {
+    if (!stateLoaded || checking) return;
+    const now = Date.now();
+    if (lockedUntil > now) {
+      const secs = Math.ceil((lockedUntil - now) / 1000);
+      setErrorMsg(`Acceso bloqueado temporalmente. Espera ${secs}s para usar biometría o PIN.`);
+      return;
+    }
     if (Platform.OS === 'web') {
       setErrorMsg('En navegador web usa tu PIN para desbloquear.');
       return;
@@ -112,13 +138,14 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
       onBiometricPromptStateChange?.(true);
       const res = await LocalAuthentication.authenticateAsync({
         promptMessage: 'Desbloquear Qash',
-        fallbackLabel: 'Usar PIN',
+        cancelLabel: 'Usar PIN',
+        disableDeviceFallback: true,
       });
       if (res.success) {
         setErrorMsg(null);
         setFailedAttempts(0);
         setLockedUntil(0);
-        await clearPinLockoutState();
+        await clearPinLockoutState(userId);
         onUnlock();
       } else {
         setErrorMsg('Autenticación biométrica cancelada.');
@@ -137,7 +164,11 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
           <Ionicons name="lock-closed-outline" size={32} color={colors.primary} />
         </View>
         <Text style={styles.title}>Qash Bloqueado</Text>
-        <Text style={styles.subtitle}>Ingresa tu PIN de seguridad para ver tus finanzas</Text>
+        <Text style={styles.subtitle}>
+          {userName
+            ? `Ingresa el PIN de ${userName} para ver sus finanzas`
+            : 'Ingresa tu PIN de seguridad para ver tus finanzas'}
+        </Text>
         <TextInput
           value={pinInput}
           onChangeText={(val) => {
@@ -165,6 +196,14 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
             variant="secondary"
             onPress={handleBiometric}
             testID="pin-biometric-btn"
+          />
+        )}
+        {onSwitchAccount && (
+          <PrimaryButton
+            label="Cambiar de cuenta"
+            variant="ghost"
+            onPress={onSwitchAccount}
+            testID="pin-switch-account-btn"
           />
         )}
       </View>

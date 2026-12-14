@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { File, Paths } from 'expo-file-system';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as Sharing from 'expo-sharing';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Modal,
   Platform,
@@ -26,6 +26,9 @@ import {
   clearPinLockoutState,
   clearStoredPinHash,
   hasStoredPinHash,
+  loadPinLockoutState,
+  MAX_PIN_ATTEMPTS_BEFORE_LOCK,
+  recordPinFailureAttempt,
   savePinHash,
   validateNewPin,
   verifyStoredPin,
@@ -41,6 +44,7 @@ const COLOR_SWATCHES = ['#059669', '#0284C7', '#F97316', '#7C3AED', '#EC4899', '
 export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinConfigured }) => {
   const {
     profile,
+    accounts,
     categories,
     updateProfile,
     addCategory,
@@ -48,9 +52,17 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
     exportAsJson,
     exportAsCsv,
     resetDemoData,
+    signOutAccount,
   } = useQash();
   const { colors } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [nombre, setNombre] = useState(profile.nombre);
   const [email, setEmail] = useState(profile.email);
@@ -62,6 +74,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
   const [hasPinConfigured, setHasPinConfigured] = useState(profile.pin_habilitado);
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinSuccess, setPinSuccess] = useState<string | null>(null);
+  const [pinBusy, setPinBusy] = useState(false);
 
   const [catName, setCatName] = useState('');
   const [catType, setCatType] = useState<TransactionType>('gasto');
@@ -71,8 +84,15 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
   const [exportPreview, setExportPreview] = useState<{ title: string; content: string } | null>(
     null,
   );
+  const [exportError, setExportError] = useState<string | null>(null);
   const [biometricStatus, setBiometricStatus] = useState<string | null>(null);
   const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [resetPinInput, setResetPinInput] = useState('');
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [deleteCategoryTarget, setDeleteCategoryTarget] = useState<{
+    id: string;
+    nombre: string;
+  } | null>(null);
 
   // Sincroniza inputs cuando cambia el perfil (p.ej. tras restaurar datos demo o hidratar)
   useEffect(() => {
@@ -83,15 +103,21 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
   useEffect(() => {
     let active = true;
     (async () => {
-      const configured = await hasStoredPinHash();
-      if (active) {
-        setHasPinConfigured(configured || profile.pin_habilitado);
+      try {
+        const configured = await hasStoredPinHash(profile.id);
+        if (active) {
+          setHasPinConfigured(configured || profile.pin_habilitado);
+        }
+      } catch {
+        if (active) {
+          setHasPinConfigured(profile.pin_habilitado);
+        }
       }
     })();
     return () => {
       active = false;
     };
-  }, [profile.pin_habilitado]);
+  }, [profile.id, profile.pin_habilitado]);
 
   const handleSaveProfile = () => {
     const cleanName = nombre.trim();
@@ -114,83 +140,158 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
     setTimeout(() => setSavedMsg(null), 2500);
   };
 
+  const verifyCurrentPinWithLockout = async (
+    candidate: string,
+    onError: (msg: string) => void,
+  ): Promise<boolean> => {
+    if (!candidate.trim()) {
+      onError('Debes ingresar tu PIN actual para continuar.');
+      return false;
+    }
+    try {
+      const lockState = await loadPinLockoutState(profile.id);
+      const now = Date.now();
+      if (lockState.lockedUntil > now) {
+        const secs = Math.ceil((lockState.lockedUntil - now) / 1000);
+        onError(`Demasiados intentos de PIN. Espera ${secs}s para intentar de nuevo.`);
+        return false;
+      }
+
+      const ok = await verifyStoredPin(candidate.trim(), profile.id);
+      if (!ok) {
+        const failure = await recordPinFailureAttempt(profile.id);
+        if (failure.lockedUntil > Date.now()) {
+          onError(
+            `PIN actual incorrecto (${failure.failedAttempts}). Bloqueado temporalmente por ${failure.lockDurationSeconds}s.`,
+          );
+        } else {
+          onError(
+            `PIN actual incorrecto (${failure.failedAttempts}/${MAX_PIN_ATTEMPTS_BEFORE_LOCK}).`,
+          );
+        }
+        return false;
+      }
+      await clearPinLockoutState(profile.id);
+      return true;
+    } catch {
+      onError('No se pudo validar el PIN en el almacenamiento seguro del dispositivo.');
+      return false;
+    }
+  };
+
   const handleTogglePinSwitch = async (enable: boolean) => {
+    if (pinBusy) return;
+    setPinBusy(true);
     setPinError(null);
     setPinSuccess(null);
 
-    if (enable) {
+    try {
+      if (enable) {
+        const validation = validateNewPin(newPinInput);
+        if (!validation.valid || !validation.clean) {
+          setPinError(validation.error ?? 'Define primero un PIN seguro de 4 a 6 dígitos.');
+          return;
+        }
+        if (hasPinConfigured) {
+          const currentOk = await verifyCurrentPinWithLockout(currentPinInput, setPinError);
+          if (!currentOk) return;
+        }
+        try {
+          await savePinHash(validation.clean, profile.id);
+          await clearPinLockoutState(profile.id);
+        } catch {
+          if (mountedRef.current) {
+            setPinError('No se pudo guardar el PIN en el almacenamiento seguro del dispositivo.');
+          }
+          return;
+        }
+        if (!mountedRef.current) return;
+        setHasPinConfigured(true);
+        setCurrentPinInput('');
+        setNewPinInput('');
+        onPinConfigured?.();
+        updateProfile({ pin_habilitado: true });
+        setPinSuccess('Bloqueo con PIN activado de forma segura.');
+        return;
+      }
+
+      // Desactivar requiere validar el PIN actual si hay uno configurado
+      if (hasPinConfigured) {
+        const currentOk = await verifyCurrentPinWithLockout(currentPinInput, setPinError);
+        if (!currentOk) return;
+      }
+      try {
+        await clearStoredPinHash(profile.id);
+        await clearPinLockoutState(profile.id);
+      } catch {
+        if (mountedRef.current) {
+          setPinError('No se pudo eliminar el PIN del almacenamiento seguro del dispositivo.');
+        }
+        return;
+      }
+      if (!mountedRef.current) return;
+      setHasPinConfigured(false);
+      setCurrentPinInput('');
+      setNewPinInput('');
+      updateProfile({ pin_habilitado: false, biometria_habilitada: false });
+      setPinSuccess('Bloqueo por PIN desactivado.');
+    } finally {
+      if (mountedRef.current) {
+        setPinBusy(false);
+      }
+    }
+  };
+
+  const handleUpdatePinOnly = async () => {
+    if (pinBusy) return;
+    setPinBusy(true);
+    setPinError(null);
+    setPinSuccess(null);
+
+    try {
       const validation = validateNewPin(newPinInput);
       if (!validation.valid || !validation.clean) {
-        setPinError(validation.error ?? 'Define primero un PIN seguro de 4 a 6 dígitos.');
+        setPinError(validation.error ?? 'PIN inválido.');
         return;
       }
       if (hasPinConfigured) {
-        const currentOk = await verifyStoredPin(currentPinInput.trim());
-        if (!currentOk) {
-          setPinError('Ingresa tu PIN actual para activar o reemplazar el PIN.');
-          return;
-        }
+        const currentOk = await verifyCurrentPinWithLockout(currentPinInput, setPinError);
+        if (!currentOk) return;
       }
-      await savePinHash(validation.clean);
-      await clearPinLockoutState();
+      try {
+        await savePinHash(validation.clean, profile.id);
+        await clearPinLockoutState(profile.id);
+      } catch {
+        if (mountedRef.current) {
+          setPinError('No se pudo actualizar el PIN en el almacenamiento seguro del dispositivo.');
+        }
+        return;
+      }
+      if (!mountedRef.current) return;
       setHasPinConfigured(true);
       setCurrentPinInput('');
       setNewPinInput('');
       onPinConfigured?.();
-      updateProfile({ pin_habilitado: true });
-      setPinSuccess('Bloqueo con PIN activado de forma segura.');
-      return;
-    }
-
-    // Desactivar requiere validar el PIN actual si hay uno configurado
-    if (hasPinConfigured) {
-      const currentOk = await verifyStoredPin(currentPinInput.trim());
-      if (!currentOk) {
-        setPinError('Debes ingresar tu PIN actual para desactivar el bloqueo.');
-        return;
+      if (!profile.pin_habilitado) {
+        updateProfile({ pin_habilitado: true });
+      }
+      setPinSuccess('PIN actualizado y protegido con hash con sal.');
+    } finally {
+      if (mountedRef.current) {
+        setPinBusy(false);
       }
     }
-    await clearStoredPinHash();
-    await clearPinLockoutState();
-    setHasPinConfigured(false);
-    setCurrentPinInput('');
-    setNewPinInput('');
-    updateProfile({ pin_habilitado: false, biometria_habilitada: false });
-    setPinSuccess('Bloqueo por PIN desactivado.');
-  };
-
-  const handleUpdatePinOnly = async () => {
-    setPinError(null);
-    setPinSuccess(null);
-
-    const validation = validateNewPin(newPinInput);
-    if (!validation.valid || !validation.clean) {
-      setPinError(validation.error ?? 'PIN inválido.');
-      return;
-    }
-    if (hasPinConfigured) {
-      const currentOk = await verifyStoredPin(currentPinInput.trim());
-      if (!currentOk) {
-        setPinError('El PIN actual no coincide.');
-        return;
-      }
-    }
-    await savePinHash(validation.clean);
-    await clearPinLockoutState();
-    setHasPinConfigured(true);
-    setCurrentPinInput('');
-    setNewPinInput('');
-    onPinConfigured?.();
-    if (!profile.pin_habilitado) {
-      updateProfile({ pin_habilitado: true });
-    }
-    setPinSuccess('PIN actualizado y protegido con hash con sal.');
   };
 
   const handleToggleBiometrics = async (enabled: boolean) => {
     if (!enabled) {
       updateProfile({ biometria_habilitada: false });
       setBiometricStatus(null);
+      return;
+    }
+    if (!profile.pin_habilitado && !hasPinConfigured) {
+      updateProfile({ biometria_habilitada: false });
+      setBiometricStatus('Activa primero el bloqueo por PIN local antes de habilitar la biometría.');
       return;
     }
     if (Platform.OS === 'web') {
@@ -236,16 +337,19 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
     setCatName('');
   };
 
-  const handleDeleteCategory = (categoryId: string) => {
-    const result = deleteCategory(categoryId);
+  const confirmDeleteCategory = () => {
+    if (!deleteCategoryTarget) return;
+    const result = deleteCategory(deleteCategoryTarget.id);
     if (!result.ok) {
       setCatError(result.error ?? 'No se pudo eliminar la categoría.');
     } else {
       setCatError(null);
     }
+    setDeleteCategoryTarget(null);
   };
 
   const handleExport = async (kind: 'json' | 'csv') => {
+    setExportError(null);
     const content = kind === 'json' ? exportAsJson() : exportAsCsv();
     if (Platform.OS === 'web' && typeof document !== 'undefined') {
       try {
@@ -256,15 +360,22 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
         const link = document.createElement('a');
         link.href = url;
         link.download = `qash-respaldo.${kind}`;
+        document.body.appendChild(link);
         link.click();
-        URL.revokeObjectURL(url);
+        document.body.removeChild(link);
+        const revokeTimer = setTimeout(() => URL.revokeObjectURL(url), 1500) as unknown as {
+          unref?: () => void;
+        };
+        revokeTimer?.unref?.();
       } catch {
-        // Fallback al modal de vista previa
+        setExportError(
+          'No se pudo iniciar la descarga automática en el navegador; revisa la vista previa local.',
+        );
       }
     } else {
       let tempFile: File | null = null;
       try {
-        tempFile = new File(Paths.cache, `qash-respaldo.${kind}`);
+        tempFile = new File(Paths.cache, `qash-respaldo-${Date.now()}.${kind}`);
         tempFile.create({ overwrite: true });
         tempFile.write(content);
         if (await Sharing.isAvailableAsync()) {
@@ -273,7 +384,9 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
           });
         }
       } catch {
-        // Si falla el compartido del sistema, igual mostramos vista previa local
+        setExportError(
+          'No se pudo compartir el respaldo desde caché; revisa la vista previa local.',
+        );
       } finally {
         if (tempFile) {
           try {
@@ -302,6 +415,31 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
       <Text style={styles.subtitle}>
         Apariencia, datos de usuario, moneda base, categorías y privacidad local
       </Text>
+
+      {/* Cuentas Independientes y Sesión */}
+      <QashCard style={styles.card} testID="profile-accounts-card">
+        <View style={styles.switchRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.cardTitle}>Cuentas Independientes</Text>
+            <Text style={styles.switchHint}>
+              Sesión activa: {profile.nombre} ({accounts.length}{' '}
+              {accounts.length === 1 ? 'cuenta local' : 'cuentas locales'})
+            </Text>
+          </View>
+          <StatusBadge label="Datos Aislados" tone="success" />
+        </View>
+        <Text style={styles.switchHint}>
+          Cambia o crea una cuenta distinta para otra persona sin mezclar movimientos, metas ni PIN.
+        </Text>
+        <PrimaryButton
+          label="Cambiar / Crear cuenta"
+          variant="secondary"
+          onPress={() => {
+            void signOutAccount();
+          }}
+          testID="profile-switch-account-btn"
+        />
+      </QashCard>
 
       {/* Apariencia / Tema Claro & Oscuro */}
       <QashCard style={styles.card}>
@@ -348,6 +486,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
             setNombre(val);
             if (profileError) setProfileError(null);
           }}
+          maxLength={80}
           style={styles.input}
           placeholderTextColor={colors.textMuted}
           testID="profile-name-input"
@@ -360,6 +499,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
             setEmail(val);
             if (profileError) setProfileError(null);
           }}
+          maxLength={120}
           style={styles.input}
           placeholderTextColor={colors.textMuted}
           keyboardType="email-address"
@@ -531,6 +671,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
             onChangeText={setCatName}
             placeholder="Nueva categoría (ej. Mascota)"
             placeholderTextColor={colors.textMuted}
+            maxLength={40}
             style={[styles.input, { flex: 1 }]}
             testID="category-name-input"
           />
@@ -545,7 +686,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
               <Text style={styles.catName}>{cat.nombre}</Text>
               <StatusBadge label={cat.tipo} tone={cat.tipo === 'ingreso' ? 'success' : 'neutral'} />
               <Pressable
-                onPress={() => handleDeleteCategory(cat.id)}
+                onPress={() => setDeleteCategoryTarget({ id: cat.id, nombre: cat.nombre })}
                 testID={`category-delete-${cat.id}`}
               >
                 <Ionicons name="close-outline" size={18} color={colors.textMuted} />
@@ -559,7 +700,8 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
       <QashCard style={styles.card}>
         <Text style={styles.cardTitle}>Respaldo y Exportación Local</Text>
         <Text style={styles.switchHint}>
-          Exporta tus movimientos, préstamos y metas sin subir datos a la nube.
+          Exporta tus movimientos, préstamos y metas en JSON, o tu historial de transacciones en CSV,
+          sin subir datos a la nube.
         </Text>
         <View style={styles.rowGap}>
           <PrimaryButton
@@ -577,13 +719,52 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
             testID="export-csv-btn"
           />
         </View>
+        {exportError && <Text style={styles.errorText}>{exportError}</Text>}
         <PrimaryButton
           label="Restaurar datos demo"
           variant="danger"
-          onPress={() => setResetModalOpen(true)}
+          onPress={() => {
+            setResetPinInput('');
+            setResetError(null);
+            setResetModalOpen(true);
+          }}
           testID="profile-reset-demo-btn"
         />
       </QashCard>
+
+      <Modal
+        visible={Boolean(deleteCategoryTarget)}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setDeleteCategoryTarget(null)}
+      >
+        <View style={styles.backdrop}>
+          <View style={styles.dialog}>
+            <Text style={styles.cardTitle}>
+              ¿Eliminar la categoría &ldquo;{deleteCategoryTarget?.nombre}&rdquo;?
+            </Text>
+            <Text style={styles.switchHint}>
+              Si tiene transacciones registradas, pasarán automáticamente a otra categoría del mismo
+              tipo.
+            </Text>
+            <View style={styles.rowGap}>
+              <PrimaryButton
+                label="Cancelar"
+                variant="secondary"
+                onPress={() => setDeleteCategoryTarget(null)}
+                style={{ flex: 1 }}
+              />
+              <PrimaryButton
+                label="Eliminar"
+                variant="danger"
+                onPress={confirmDeleteCategory}
+                style={{ flex: 1 }}
+                testID="category-delete-confirm-btn"
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       <Modal
         visible={Boolean(exportPreview)}
@@ -615,24 +796,63 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ onLockNow, onPinCo
               Se perderán tus movimientos, préstamos, metas y PIN actuales y se restaurarán los
               datos iniciales de demostración.
             </Text>
+            {(hasPinConfigured || profile.pin_habilitado) && (
+              <>
+                <Text style={styles.label}>Confirma tu PIN actual para restaurar</Text>
+                <TextInput
+                  value={resetPinInput}
+                  onChangeText={(val) => {
+                    setResetPinInput(val);
+                    if (resetError) setResetError(null);
+                  }}
+                  placeholder="Ingresa tu PIN actual"
+                  placeholderTextColor={colors.textMuted}
+                  keyboardType="numeric"
+                  secureTextEntry
+                  maxLength={6}
+                  style={styles.input}
+                  testID="profile-reset-pin-input"
+                />
+              </>
+            )}
+            {resetError && <Text style={styles.errorText}>{resetError}</Text>}
             <View style={styles.rowGap}>
               <PrimaryButton
                 label="Cancelar"
                 variant="secondary"
-                onPress={() => setResetModalOpen(false)}
+                onPress={() => {
+                  setResetPinInput('');
+                  setResetError(null);
+                  setResetModalOpen(false);
+                }}
                 style={{ flex: 1 }}
               />
               <PrimaryButton
                 label="Confirmar restauración"
                 variant="danger"
-                onPress={() => {
-                  resetDemoData();
-                  setHasPinConfigured(false);
-                  setCurrentPinInput('');
-                  setNewPinInput('');
-                  setPinError(null);
-                  setPinSuccess(null);
-                  setResetModalOpen(false);
+                onPress={async () => {
+                  if (pinBusy) return;
+                  setPinBusy(true);
+                  try {
+                    if (hasPinConfigured || profile.pin_habilitado) {
+                      const ok = await verifyCurrentPinWithLockout(resetPinInput, setResetError);
+                      if (!ok) return;
+                    }
+                    resetDemoData();
+                    if (!mountedRef.current) return;
+                    setHasPinConfigured(false);
+                    setCurrentPinInput('');
+                    setNewPinInput('');
+                    setResetPinInput('');
+                    setResetError(null);
+                    setPinError(null);
+                    setPinSuccess(null);
+                    setResetModalOpen(false);
+                  } finally {
+                    if (mountedRef.current) {
+                      setPinBusy(false);
+                    }
+                  }
                 }}
                 style={{ flex: 1 }}
                 testID="profile-reset-confirm-btn"

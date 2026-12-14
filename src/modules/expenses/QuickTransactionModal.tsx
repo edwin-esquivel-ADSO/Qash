@@ -94,15 +94,19 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
   }, [filteredCategories, categoriaId, tipo]);
 
   const parsedAmount = parseAmountInput(montoRaw);
-  const parsedPercentNum = Number.parseFloat(savingsPercentRaw.replace(',', '.'));
+  const normalizedPercentRaw = savingsPercentRaw.trim().replace(',', '.');
+  const isPercentSyntaxValid =
+    normalizedPercentRaw === '' || /^\d+(?:\.\d+)?$/.test(normalizedPercentRaw);
+  const parsedPercentNum = isPercentSyntaxValid ? Number.parseFloat(normalizedPercentRaw) : NaN;
   const validPercent =
-    savingsPercentRaw.trim() === ''
+    normalizedPercentRaw === ''
       ? 0
       : Number.isFinite(parsedPercentNum) && parsedPercentNum >= 0 && parsedPercentNum <= 100
         ? parsedPercentNum
         : null;
-  const parsedFixedSavings =
-    savingsFixedRaw.trim() === '' ? 0 : parseAmountInput(savingsFixedRaw);
+  const trimmedFixedSavings = savingsFixedRaw.trim();
+  const parsedFixedSavings = trimmedFixedSavings === '' ? 0 : parseAmountInput(trimmedFixedSavings);
+  const isFixedSavingsZero = /^0+(?:[.,]0+)?$/.test(trimmedFixedSavings);
 
   const savingsAmount =
     tipo === 'ingreso'
@@ -135,8 +139,12 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
           return;
         }
       } else {
-        if (savingsFixedRaw.trim() !== '' && savingsFixedRaw.includes('-')) {
+        if (trimmedFixedSavings !== '' && savingsFixedRaw.includes('-')) {
           setErrorMsg('El monto fijo de ahorro no puede ser negativo.');
+          return;
+        }
+        if (trimmedFixedSavings !== '' && !isFixedSavingsZero && parsedFixedSavings <= 0) {
+          setErrorMsg('Ingresa un monto fijo numérico válido mayor o igual a 0.');
           return;
         }
         if (parsedFixedSavings > parsedAmount) {
@@ -146,17 +154,24 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
       }
     }
 
-    addTransaction({
-      categoria_id: categoriaId,
-      monto: parsedAmount,
-      tipo,
-      descripcion: descripcion.trim() || (tipo === 'gasto' ? 'Gasto rápido' : 'Ingreso registrado'),
-      ubicacion: ubicacion.trim() || undefined,
-      fecha_registro: validDateIso,
-      origen: 'manual',
-      ahorro_asignado: tipo === 'ingreso' ? savingsAmount : undefined,
-    });
-    onClose();
+    try {
+      addTransaction({
+        categoria_id: categoriaId,
+        monto: parsedAmount,
+        tipo,
+        descripcion:
+          descripcion.trim() || (tipo === 'gasto' ? 'Gasto rápido' : 'Ingreso registrado'),
+        ubicacion: ubicacion.trim() || undefined,
+        fecha_registro: validDateIso,
+        origen: 'manual',
+        ahorro_asignado: tipo === 'ingreso' ? savingsAmount : undefined,
+      });
+      onClose();
+    } catch (error) {
+      setErrorMsg(
+        error instanceof Error ? error.message : 'No se pudo guardar el movimiento.',
+      );
+    }
   };
 
   return (
@@ -207,6 +222,7 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
               placeholder="Ej. 25000"
               placeholderTextColor={colors.textMuted}
               keyboardType="numeric"
+              maxLength={18}
               style={styles.amountInput}
               testID="quick-amount-input"
             />
@@ -246,6 +262,7 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
               onChangeText={setDescripcion}
               placeholder={tipo === 'gasto' ? 'Ej. Almuerzo, pasajes...' : 'Ej. Pago proyecto...'}
               placeholderTextColor={colors.textMuted}
+              maxLength={120}
               style={styles.input}
               testID="quick-desc-input"
             />
@@ -256,6 +273,7 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
               onChangeText={setUbicacion}
               placeholder="Ej. D1, Supermercado, SENA, Nequi..."
               placeholderTextColor={colors.textMuted}
+              maxLength={80}
               style={styles.input}
               testID="quick-location-input"
             />
@@ -272,6 +290,7 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
                     }}
                     placeholder="YYYY-MM-DD o YYYY-MM-DDTHH:mm:ssZ"
                     placeholderTextColor={colors.textMuted}
+                    maxLength={32}
                     style={styles.input}
                     testID="quick-date-input"
                   />
@@ -353,6 +372,7 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
                       placeholder="Porcentaje personalizado (0 - 100)"
                       placeholderTextColor={colors.textMuted}
                       keyboardType="numeric"
+                      maxLength={6}
                       style={styles.input}
                       testID="quick-savings-custom-pct"
                     />
@@ -367,6 +387,7 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
                     placeholder="Monto fijo a ahorrar (ej. 50000)"
                     placeholderTextColor={colors.textMuted}
                     keyboardType="numeric"
+                    maxLength={18}
                     style={styles.input}
                     testID="quick-savings-custom-fixed"
                   />

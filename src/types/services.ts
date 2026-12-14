@@ -5,9 +5,12 @@ import type {
   LoanDirection,
   LoanInterestMode,
   LoanPayment,
+  LocalAccountSummary,
   PendingNotificationItem,
   QashSnapshot,
   SavingsGoal,
+  ThemeMode,
+  CurrencyCode,
   Transaction,
   TransactionOrigin,
   TransactionType,
@@ -57,6 +60,15 @@ export interface CreateCategoryInput {
   tipo: TransactionType;
   icono: string;
   color: string;
+}
+
+export interface CreateLocalAccountInput {
+  nombre: string;
+  email: string;
+  moneda?: CurrencyCode;
+  tema?: ThemeMode;
+  pin?: string;
+  seedDemo?: boolean;
 }
 
 export interface TransactionFilters {
@@ -135,9 +147,15 @@ export interface IQashStoreActions {
   exportAsJson: () => string;
   exportAsCsv: () => string;
   resetDemoData: () => void;
+  createAccount: (input: CreateLocalAccountInput) => Promise<LocalAccountSummary>;
+  switchAccount: (accountId: string) => Promise<ActionResult>;
+  signOutAccount: () => Promise<void>;
+  deleteAccount: (accountId: string) => Promise<ActionResult>;
 }
 
 export interface IQashContextValue extends QashSnapshot, IQashStoreActions {
+  accounts: LocalAccountSummary[];
+  activeAccountId: string | null;
   hydrated: boolean;
   storageError: string | null;
   clearStorageError: () => void;

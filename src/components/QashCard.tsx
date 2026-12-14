@@ -7,9 +7,15 @@ interface QashCardProps {
   children: React.ReactNode;
   style?: StyleProp<ViewStyle>;
   elevated?: boolean;
+  testID?: string;
 }
 
-export const QashCard: React.FC<QashCardProps> = ({ children, style, elevated = false }) => {
+export const QashCard: React.FC<QashCardProps> = ({
+  children,
+  style,
+  elevated = false,
+  testID,
+}) => {
   const { colors, isDark } = useAppTheme();
 
   const dynamicStyle: ViewStyle = {
@@ -32,5 +38,9 @@ export const QashCard: React.FC<QashCardProps> = ({ children, style, elevated = 
         })),
   };
 
-  return <View style={[dynamicStyle, style]}>{children}</View>;
+  return (
+    <View style={[dynamicStyle, style]} testID={testID}>
+      {children}
+    </View>
+  );
 };

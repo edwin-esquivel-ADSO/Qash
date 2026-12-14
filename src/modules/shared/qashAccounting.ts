@@ -33,13 +33,23 @@ function isNonNegativeFinite(v: unknown): v is number {
 }
 
 function isValidProfile(candidate: unknown): candidate is UserProfile {
-  if (!candidate || typeof candidate !== 'object') return false;
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return false;
   const p = candidate as Partial<UserProfile>;
   if (!isNonEmptyString(p.id) || typeof p.nombre !== 'string' || typeof p.email !== 'string') {
     return false;
   }
   if (!p.moneda || !VALID_CURRENCIES.has(p.moneda)) return false;
   if (p.tema !== undefined && !VALID_THEMES.has(p.tema)) return false;
+  if (
+    p.modo_ahorro_default !== undefined &&
+    p.modo_ahorro_default !== 'porcentaje' &&
+    p.modo_ahorro_default !== 'fijo'
+  ) {
+    return false;
+  }
+  if (p.monto_ahorro_default !== undefined && !isNonNegativeFinite(p.monto_ahorro_default)) {
+    return false;
+  }
   if (
     typeof p.porcentaje_ahorro_default !== 'number' ||
     !Number.isFinite(p.porcentaje_ahorro_default) ||
@@ -71,7 +81,7 @@ function isValidCategory(c: unknown): c is Category {
 }
 
 function isValidTransaction(t: unknown): t is Transaction {
-  if (!t || typeof t !== 'object') return false;
+  if (!t || typeof t !== 'object' || Array.isArray(t)) return false;
   const item = t as Partial<Transaction>;
   if (
     !isNonEmptyString(item.id) ||
@@ -87,28 +97,48 @@ function isValidTransaction(t: unknown): t is Transaction {
   ) {
     return false;
   }
-  if (item.ahorro_asignado !== undefined && !isNonNegativeFinite(item.ahorro_asignado)) {
-    return false;
+  if (item.ahorro_asignado !== undefined) {
+    if (!isNonNegativeFinite(item.ahorro_asignado) || item.ahorro_asignado > item.monto) {
+      return false;
+    }
+    if (item.tipo === 'gasto' && item.ahorro_asignado > 0) {
+      return false;
+    }
   }
   return true;
 }
 
 function isValidLoan(l: unknown): l is Loan {
-  if (!l || typeof l !== 'object') return false;
+  if (!l || typeof l !== 'object' || Array.isArray(l)) return false;
   const item = l as Partial<Loan>;
-  return (
-    isNonEmptyString(item.id) &&
-    isNonEmptyString(item.usuario_id) &&
-    Boolean(item.tipo && VALID_LOAN_DIRS.has(item.tipo)) &&
-    typeof item.contacto_nombre === 'string' &&
-    isPositiveFinite(item.monto_inicial) &&
-    Boolean(item.modo_interes && VALID_INTEREST_MODES.has(item.modo_interes)) &&
-    isNonNegativeFinite(item.tasa_o_valor_interes) &&
-    isNonNegativeFinite(item.total_a_pagar) &&
-    isNonNegativeFinite(item.saldo_pendiente) &&
-    Boolean(item.estado && VALID_LOAN_STATUS.has(item.estado)) &&
-    typeof item.fecha_creacion === 'string'
-  );
+  if (
+    !isNonEmptyString(item.id) ||
+    !isNonEmptyString(item.usuario_id) ||
+    !item.tipo ||
+    !VALID_LOAN_DIRS.has(item.tipo) ||
+    typeof item.contacto_nombre !== 'string' ||
+    !isPositiveFinite(item.monto_inicial) ||
+    !item.modo_interes ||
+    !VALID_INTEREST_MODES.has(item.modo_interes) ||
+    !isNonNegativeFinite(item.tasa_o_valor_interes) ||
+    !isPositiveFinite(item.total_a_pagar) ||
+    !isNonNegativeFinite(item.saldo_pendiente) ||
+    !item.estado ||
+    !VALID_LOAN_STATUS.has(item.estado) ||
+    typeof item.fecha_creacion !== 'string'
+  ) {
+    return false;
+  }
+  if (item.total_a_pagar < item.monto_inicial || item.saldo_pendiente > item.total_a_pagar) {
+    return false;
+  }
+  if (item.estado === 'saldado' && item.saldo_pendiente !== 0) {
+    return false;
+  }
+  if (item.estado !== 'saldado' && item.saldo_pendiente <= 0) {
+    return false;
+  }
+  return true;
 }
 
 function isValidLoanPayment(p: unknown): p is LoanPayment {
@@ -247,6 +277,47 @@ export function computeAccountingSummary(snapshot: QashSnapshot): AccountingSumm
     total_gastos,
     total_por_cobrar,
     total_por_pagar,
+  };
+}
+
+/**
+ * Calcula si una meta nueva o aporte adicional cabe dentro de la reserva de ahorro libre
+ * más el saldo disponible actual (consistente con el motor SQLite A3).
+ */
+export function computeGoalFundingCapacity(
+  snapshot: QashSnapshot,
+  requestedAmount: number,
+): {
+  ok: boolean;
+  fromReserve: number;
+  fromAvailable: number;
+  freeReserve: number;
+  availableBalance: number;
+} {
+  let ahorroDesdeIngresos = 0;
+  for (const tx of snapshot.transactions) {
+    if (tx.tipo === 'ingreso') {
+      const safeMonto = Number.isFinite(tx.monto) && tx.monto > 0 ? tx.monto : 0;
+      const safeAhorro = Number.isFinite(tx.ahorro_asignado) ? (tx.ahorro_asignado ?? 0) : 0;
+      ahorroDesdeIngresos += Math.min(safeMonto, Math.max(0, safeAhorro));
+    }
+  }
+  const totalEnMetas = snapshot.savingsGoals.reduce(
+    (acc, g) => acc + (Number.isFinite(g.monto_actual) ? Math.max(0, g.monto_actual) : 0),
+    0,
+  );
+  const freeReserve = Math.max(0, ahorroDesdeIngresos - totalEnMetas);
+  const summary = computeAccountingSummary(snapshot);
+  const safeRequested = Number.isFinite(requestedAmount) && requestedAmount > 0 ? requestedAmount : 0;
+  const fromReserve = Math.min(safeRequested, freeReserve);
+  const fromAvailable = safeRequested - fromReserve;
+
+  return {
+    ok: fromAvailable <= summary.saldo_disponible,
+    fromReserve,
+    fromAvailable,
+    freeReserve,
+    availableBalance: summary.saldo_disponible,
   };
 }
 

@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react-nativ
 import React from 'react';
 import App from '../../App';
 import { createInitialSeedSnapshot } from '../modules/shared/seedData';
-import { savePinHash } from '../utils/pinSecurity';
+import { savePinHash, savePinLockoutState } from '../utils/pinSecurity';
 
 jest.setTimeout(25000);
 
@@ -202,6 +202,7 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
     // 3) Activar PIN fuerte, fallar 1 intento, desmontar y volver a montar: el contador debe persistir (2/5)
     await fireEvent.changeText(screen.getByTestId('profile-pin-input'), '6482');
     await fireEvent(screen.getByTestId('pin-enable-switch'), 'valueChange', true);
+    await screen.findByTestId('profile-lock-now-btn');
 
     // Intentar desactivar PIN sin PIN actual -> bloqueado
     await fireEvent(screen.getByTestId('pin-enable-switch'), 'valueChange', false);
@@ -222,5 +223,199 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
     await fireEvent.changeText(screen.getByTestId('pin-unlock-input'), '6482');
     await fireEvent.press(screen.getByTestId('pin-unlock-btn'));
     expect(await screen.findByText('Saldo Disponible Real')).toBeTruthy();
+  });
+
+  test('Fail-closed sin hash seguro, backoff exponencial de bloqueo y bloqueo biométrico durante lockout', async () => {
+    // 1) Snapshot indica PIN habilitado pero SecureStore NO tiene hash -> debe permanecer bloqueado (nunca abrir Dashboard)
+    const missingHashSnap = createInitialSeedSnapshot();
+    missingHashSnap.profile.pin_habilitado = true;
+    await AsyncStorage.setItem('@qash_snapshot_v1', JSON.stringify(missingHashSnap));
+
+    await render(<App />);
+    expect(await screen.findByText('Qash Bloqueado')).toBeTruthy();
+    expect(screen.queryByText('Saldo Disponible Real')).toBeNull();
+
+    // 2) Con hash válido y 5 intentos fallidos cuyo bloqueo de 30s ya expiró, el 6.º fallo aplica 60s y bloquea biometría
+    await AsyncStorage.clear();
+    await AsyncStorage.setItem(
+      '@qash_snapshot_v1',
+      JSON.stringify({
+        ...missingHashSnap,
+        profile: { ...missingHashSnap.profile, biometria_habilitada: true },
+      }),
+    );
+    await savePinHash('7429');
+    await savePinLockoutState({
+      failedAttempts: 5,
+      lockedUntil: Date.now() - 1000,
+    });
+
+    await render(<App />);
+    await fireEvent.changeText(await screen.findByTestId('pin-unlock-input'), '9998');
+    await fireEvent.press(screen.getByTestId('pin-unlock-btn'));
+    expect(await screen.findByText(/Bloqueado por 60 segundos/)).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId('pin-biometric-btn'));
+    expect(await screen.findByText(/Acceso bloqueado temporalmente/)).toBeTruthy();
+  });
+
+  test('Hardening Ronda 2: rechazo de porcentajes/fijos corruptos, CSV con espacios iniciales, confirmación al borrar categoría y PIN para restaurar', async () => {
+    await render(<App />);
+
+    // 1) QuickTransactionModal rechaza "20abc" en % ahorro y "abc" en monto fijo
+    await fireEvent.press(await screen.findByTestId('global-fab-btn'));
+    await fireEvent.press(screen.getByTestId('modal-type-income'));
+    await fireEvent.changeText(screen.getByTestId('quick-amount-input'), '50000');
+    await fireEvent.changeText(screen.getByTestId('quick-savings-custom-pct'), '20abc');
+    await fireEvent.press(screen.getByTestId('quick-save-btn'));
+    expect(await screen.findByText('El porcentaje de ahorro debe estar entre 0% y 100%.')).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId('quick-savings-mode-fixed'));
+    await fireEvent.changeText(screen.getByTestId('quick-savings-custom-fixed'), 'abc');
+    await fireEvent.press(screen.getByTestId('quick-save-btn'));
+    expect(
+      await screen.findByText('Ingresa un monto fijo numérico válido mayor o igual a 0.'),
+    ).toBeTruthy();
+
+    // 2) Guardar gasto con payload CSV con espacio líder y carácter BiDi/zero-width
+    await fireEvent.press(screen.getByTestId('modal-type-expense'));
+    await fireEvent.changeText(screen.getByTestId('quick-desc-input'), ' =CMD("calc")');
+    await fireEvent.changeText(screen.getByTestId('quick-location-input'), '\u200B+SUM(1,2)');
+    await fireEvent.press(screen.getByTestId('quick-save-btn'));
+
+    await fireEvent.press(await screen.findByTestId('tab-profile'));
+    await fireEvent.press(await screen.findByTestId('export-csv-btn'));
+    expect(await screen.findByText(/'=CMD/)).toBeTruthy();
+    expect(screen.getByText(/'\u200B\+SUM/)).toBeTruthy();
+    await fireEvent.press(screen.getByText('Cerrar'));
+
+    // 3) Biometría bloqueada si no hay PIN local configurado
+    await fireEvent(screen.getByTestId('biometric-enable-switch'), 'valueChange', true);
+    expect(
+      await screen.findByText(/Activa primero el bloqueo por PIN local/),
+    ).toBeTruthy();
+
+    // 4) Borrar categoría exige confirmación explícita en modal
+    await fireEvent.press(screen.getByTestId('category-delete-cat-food'));
+    expect(await screen.findByText(/¿Eliminar la categoría/)).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('category-delete-confirm-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('category-delete-cat-food')).toBeNull();
+    });
+
+    // 5) Restaurar demo exige PIN actual cuando el PIN está habilitado
+    await fireEvent.changeText(screen.getByTestId('profile-pin-input'), '5839');
+    await fireEvent(screen.getByTestId('pin-enable-switch'), 'valueChange', true);
+    await screen.findByTestId('profile-lock-now-btn');
+    await fireEvent.press(screen.getByTestId('profile-reset-demo-btn'));
+    expect(await screen.findByText('¿Restaurar datos demo?')).toBeTruthy();
+
+    await fireEvent.changeText(screen.getByTestId('profile-reset-pin-input'), '9998');
+    await fireEvent.press(screen.getByTestId('profile-reset-confirm-btn'));
+    expect(await screen.findByText(/PIN actual incorrecto/)).toBeTruthy();
+
+    await fireEvent.changeText(screen.getByTestId('profile-reset-pin-input'), '5839');
+    await fireEvent.press(screen.getByTestId('profile-reset-confirm-btn'));
+    await waitFor(() => {
+      expect(screen.queryByText('¿Restaurar datos demo?')).toBeNull();
+    });
+  });
+
+  test('Cuentas independientes por persona (B7): cero mezcla de movimientos/saldos y PIN aislado en SecureStore', async () => {
+    await render(<App />);
+
+    // 1) En Usuario 1 (Edwin), configurar su PIN personal 5839 y salir al selector de cuentas
+    await fireEvent.press(await screen.findByTestId('tab-profile'));
+    expect(await screen.findByTestId('profile-accounts-card')).toBeTruthy();
+
+    await fireEvent.changeText(screen.getByTestId('profile-pin-input'), '5839');
+    await fireEvent(screen.getByTestId('pin-enable-switch'), 'valueChange', true);
+    await screen.findByTestId('profile-lock-now-btn');
+
+    await fireEvent.press(screen.getByTestId('profile-switch-account-btn'));
+    expect(await screen.findByTestId('account-switcher-view')).toBeTruthy();
+
+    // 2) Crear segunda persona independiente (María) con su propio PIN 7391 y moneda USD
+    await fireEvent.press(screen.getByTestId('account-create-open-btn'));
+    await fireEvent.changeText(screen.getByTestId('new-account-name-input'), 'María Fernanda');
+    await fireEvent.changeText(screen.getByTestId('new-account-email-input'), 'maria@qash.app');
+    await fireEvent.press(screen.getByText('USD'));
+    await fireEvent.changeText(screen.getByTestId('new-account-pin-input'), '7391');
+    await fireEvent.press(screen.getByTestId('new-account-submit-btn'));
+
+    // Al entrar a una cuenta con PIN exige desbloquear SU propio PIN (rechaza el PIN de Edwin 5839)
+    expect(await screen.findByText('Qash Bloqueado')).toBeTruthy();
+    await fireEvent.changeText(screen.getByTestId('pin-unlock-input'), '5839');
+    await fireEvent.press(screen.getByTestId('pin-unlock-btn'));
+    expect(await screen.findByText(/PIN incorrecto/)).toBeTruthy();
+
+    // Desbloquea con PIN de María (7391) -> cuenta nueva en $0, sin transacciones de Edwin
+    await fireEvent.changeText(screen.getByTestId('pin-unlock-input'), '7391');
+    await fireEvent.press(screen.getByTestId('pin-unlock-btn'));
+    expect(await screen.findByText('Hola, María')).toBeTruthy();
+    expect(screen.getAllByText('US$0').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Sin movimientos registrados')).toBeTruthy();
+
+    // 3) Registrar movimiento solo para María y volver al selector para entrar como Edwin
+    await fireEvent.press(screen.getByTestId('global-fab-btn'));
+    await fireEvent.press(screen.getByTestId('modal-type-income'));
+    await fireEvent.changeText(screen.getByTestId('quick-amount-input'), '250');
+    await fireEvent.changeText(screen.getByTestId('quick-desc-input'), 'Pago exclusivo María');
+    await fireEvent.press(screen.getByTestId('quick-save-btn'));
+    expect(await screen.findByText('Pago exclusivo María')).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId('tab-profile'));
+    await fireEvent.press(await screen.findByTestId('profile-switch-account-btn'));
+    expect(await screen.findByTestId('account-switcher-view')).toBeTruthy();
+
+    // Entrar a Edwin (user-1): rechaza el PIN de María (7391), desbloquea con 5839 y no ve movimientos de María
+    await fireEvent.press(screen.getByTestId('account-enter-btn-user-1'));
+    expect(await screen.findByText('Qash Bloqueado')).toBeTruthy();
+    await fireEvent.changeText(screen.getByTestId('pin-unlock-input'), '7391');
+    await fireEvent.press(screen.getByTestId('pin-unlock-btn'));
+    expect(await screen.findByText(/PIN incorrecto/)).toBeTruthy();
+
+    await fireEvent.changeText(screen.getByTestId('pin-unlock-input'), '5839');
+    await fireEvent.press(screen.getByTestId('pin-unlock-btn'));
+    expect(await screen.findByText('Hola, Edwin')).toBeTruthy();
+    expect(screen.queryByText('Pago exclusivo María')).toBeNull();
+  });
+
+  test('Metas de ahorro permiten usar reserva libre de ahorro sin exigir saldo_disponible completo (fix PR #11)', async () => {
+    await render(<App />);
+
+    await fireEvent.press(await screen.findByTestId('tab-profile'));
+    await fireEvent.press(await screen.findByTestId('profile-switch-account-btn'));
+    await fireEvent.press(await screen.findByTestId('account-create-open-btn'));
+    await fireEvent.changeText(screen.getByTestId('new-account-name-input'), 'Ana Libre');
+    await fireEvent.changeText(screen.getByTestId('new-account-email-input'), 'ana@qash.app');
+    await fireEvent.press(screen.getByTestId('new-account-submit-btn'));
+
+    expect(await screen.findByText('Hola, Ana')).toBeTruthy();
+
+    // Ingreso $100.000 con 50% ahorro -> $50.000 ahorro libre + $50.000 disponible
+    await fireEvent.press(screen.getByTestId('global-fab-btn'));
+    await fireEvent.press(screen.getByTestId('modal-type-income'));
+    await fireEvent.changeText(screen.getByTestId('quick-amount-input'), '100000');
+    await fireEvent.changeText(screen.getByTestId('quick-savings-custom-pct'), '50');
+    await fireEvent.press(screen.getByTestId('quick-save-btn'));
+
+    // Gasto $40.000 -> queda $10.000 disponible y $50.000 de reserva libre de ahorro
+    await fireEvent.press(screen.getByTestId('global-fab-btn'));
+    await fireEvent.changeText(screen.getByTestId('quick-amount-input'), '40000');
+    await fireEvent.changeText(screen.getByTestId('quick-desc-input'), 'Gasto prueba');
+    await fireEvent.press(screen.getByTestId('quick-save-btn'));
+
+    // Crear meta con aporte inicial $40.000 (mayor a $10k disponible pero dentro de $50k ahorro libre)
+    await fireEvent.press(await screen.findByTestId('tab-savings'));
+    await fireEvent.press(screen.getByTestId('savings-new-goal-btn'));
+    await fireEvent.changeText(screen.getByTestId('goal-title-input'), 'Reserva Real');
+    await fireEvent.changeText(screen.getByTestId('goal-target-input'), '100000');
+    await fireEvent.changeText(
+      screen.getByPlaceholderText(/Aporte inicial opcional/),
+      '40000',
+    );
+    await fireEvent.press(screen.getByTestId('goal-save-btn'));
+    expect(await screen.findByText('Reserva Real')).toBeTruthy();
   });
 });

@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useQash } from '../context/QashProvider';
+import { AccountSwitcherView } from '../modules/auth/AccountSwitcherView';
 import { PinLockOverlay } from '../modules/auth/PinLockOverlay';
 import { ProfileScreen } from '../modules/auth/ProfileScreen';
 import { DashboardScreen } from '../modules/dashboard/DashboardScreen';
@@ -39,7 +40,14 @@ const RIGHT_TABS: Array<{
 ];
 
 export const AppNavigator: React.FC = () => {
-  const { profile, hydrated, storageError, clearStorageError } = useQash();
+  const {
+    profile,
+    activeAccountId,
+    signOutAccount,
+    hydrated,
+    storageError,
+    clearStorageError,
+  } = useQash();
   const { colors, isDark } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
@@ -49,6 +57,11 @@ export const AppNavigator: React.FC = () => {
   // Fail-closed: bloqueado por defecto hasta hidratar y desbloquear explícitamente si PIN está activo
   const [unlockedThisSession, setUnlockedThisSession] = useState(false);
   const biometricPromptActiveRef = useRef(false);
+
+  useEffect(() => {
+    setUnlockedThisSession(false);
+    setActiveTab('dashboard');
+  }, [activeAccountId, profile.id]);
 
   useEffect(() => {
     if (!profile.pin_habilitado) {
@@ -88,13 +101,29 @@ export const AppNavigator: React.FC = () => {
     );
   }
 
+  if (!activeAccountId) {
+    return (
+      <SafeAreaView style={styles.outerSafeArea}>
+        <StatusBar style={isDark ? 'light' : 'dark'} />
+        <View style={styles.webShell}>
+          <AccountSwitcherView />
+        </View>
+      </SafeAreaView>
+    );
+  }
+
   if (profile.pin_habilitado && !unlockedThisSession) {
     return (
       <SafeAreaView style={styles.outerSafeArea}>
         <StatusBar style={isDark ? 'light' : 'dark'} />
         <PinLockOverlay
+          userId={profile.id}
+          userName={profile.nombre}
           biometriaEnabled={profile.biometria_habilitada}
           onUnlock={() => setUnlockedThisSession(true)}
+          onSwitchAccount={() => {
+            void signOutAccount();
+          }}
           onBiometricPromptStateChange={(active) => {
             biometricPromptActiveRef.current = active;
           }}
