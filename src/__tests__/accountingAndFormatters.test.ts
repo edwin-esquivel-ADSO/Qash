@@ -1,3 +1,5 @@
+import * as SecureStore from 'expo-secure-store';
+import * as Crypto from 'expo-crypto';
 import {
   applyLoanPayment,
   computeAccountingSummary,
@@ -14,7 +16,18 @@ import {
   parseAmountInput,
   parseStrictDateInput,
 } from '../utils/formatters';
-import { hashPinWithSalt, validateNewPin, verifyPinAgainstHash } from '../utils/pinSecurity';
+import {
+  clearPinLockoutState,
+  getLockoutDurationMs,
+  getStoredPinHash,
+  hashPinWithSalt,
+  PBKDF2_ITERATIONS,
+  recordPinFailureAttempt,
+  validateNewPin,
+  verifyPinAgainstHash,
+  verifyStoredPin,
+} from '../utils/pinSecurity';
+import { neutralizeCsvFormula } from '../context/QashProvider';
 
 describe('Formatters y cálculos financieros de Qash', () => {
   test('formatea monedas COP, USD, EUR, cero, NaN y negativos correctamente', () => {
@@ -23,6 +36,9 @@ describe('Formatters y cálculos financieros de Qash', () => {
     expect(formatCurrency(1200, 'USD')).toBe('US$1.200');
     expect(formatCurrency(850, 'EUR')).toBe('€850');
     expect(formatCurrency(Number.NaN, 'COP')).toBe('$0');
+    const huge = formatCurrency(1e21, 'COP');
+    expect(huge).not.toMatch(/e\+/i);
+    expect(huge).toBe('$1.000.000.000.000.000.000.000');
   });
 
   test('parseAmountInput normaliza formatos colombianos, internacionales, millones y rechaza negativos/inválidos', () => {
@@ -42,6 +58,9 @@ describe('Formatters y cálculos financieros de Qash', () => {
     expect(parseAmountInput('-$ 15.000')).toBe(0);
     expect(parseAmountInput('US$ -100')).toBe(0);
     expect(parseAmountInput('abc')).toBe(0);
+    expect(parseAmountInput('1,23.4,5')).toBe(0);
+    expect(parseAmountInput('12a34')).toBe(0);
+    expect(parseAmountInput('9999999999999')).toBe(0);
   });
 
   test('validadores estrictos de fecha calendario y correo electrónico', () => {
@@ -50,6 +69,7 @@ describe('Formatters y cálculos financieros de Qash', () => {
     expect(isValidYmdDate('2024-02-29')).toBe(true);
     expect(isValidYmdDate('2026-13-01')).toBe(false);
     expect(isValidYmdDate('30/12/2026')).toBe(false);
+    expect(isValidYmdDate('1800-01-01')).toBe(false);
 
     expect(parseStrictDateInput('2026-12-04')).not.toBeNull();
     expect(parseStrictDateInput('2026-02-30T10:00:00Z')).toBeNull();
@@ -60,11 +80,14 @@ describe('Formatters y cálculos financieros de Qash', () => {
     expect(isValidEmail('mal@dominio')).toBe(false);
   });
 
-  test('calculateLoanTotal soporta sin interés, porcentaje y valor fijo', () => {
+  test('calculateLoanTotal soporta sin interés, porcentaje, valor fijo y detecta desbordamiento', () => {
     expect(calculateLoanTotal(100000, 'ninguno', 15)).toBe(100000);
     expect(calculateLoanTotal(100000, 'porcentaje', 10)).toBe(110000);
     expect(calculateLoanTotal(100000, 'fijo', 18000)).toBe(118000);
     expect(calculateLoanTotal(-5000, 'porcentaje', 10)).toBe(0);
+    expect(Number.isSafeInteger(calculateLoanTotal(1_000_000_000_000, 'porcentaje', 1e10))).toBe(
+      false,
+    );
   });
 });
 
@@ -175,17 +198,92 @@ describe('Motor contable, filtros de fechas y seguridad PIN', () => {
     expect(isValidSnapshot(nanTx)).toBe(false);
   });
 
-  test('seguridad PIN: rechaza PINs débiles y verifica hash con sal SHA-256', async () => {
+  test('seguridad PIN: rechaza PINs débiles/secuencias, usa PBKDF2-HMAC-SHA256 RFC 2898 y migración segura', async () => {
     expect(validateNewPin('0000').valid).toBe(false);
     expect(validateNewPin('1234').valid).toBe(false);
+    expect(validateNewPin('2345').valid).toBe(false);
+    expect(validateNewPin('9876').valid).toBe(false);
+    expect(validateNewPin('6543').valid).toBe(false);
     expect(validateNewPin('9999').valid).toBe(false);
     expect(validateNewPin('5839').valid).toBe(true);
 
     const hash1 = await hashPinWithSalt('5839');
     const hash2 = await hashPinWithSalt('5839');
-    expect(hash1).toMatch(/^sha256\$[0-9a-f]+\$[0-9a-f]+$/);
+    expect(hash1).toMatch(
+      new RegExp(`^pbkdf2_sha256\\$${PBKDF2_ITERATIONS}\\$[0-9a-f]{32}\\$[0-9a-f]{64}$`),
+    );
     expect(hash1).not.toBe(hash2); // sal única por hash
     expect(await verifyPinAgainstHash('5839', hash1)).toBe(true);
     expect(await verifyPinAgainstHash('1234', hash1)).toBe(false);
+
+    // Paridad exacta con Node crypto.pbkdf2Sync (RFC 2898) sin depender de @types/node
+    const parts = hash1.split('$');
+    const saltBytes = new Uint8Array(
+      (parts[2].match(/.{2}/g) ?? []).map((byteHex) => Number.parseInt(byteHex, 16)),
+    );
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const nodeCrypto = require('crypto') as {
+      pbkdf2Sync: (
+        password: string,
+        salt: Uint8Array,
+        iterations: number,
+        keylen: number,
+        digest: string,
+      ) => Uint8Array;
+    };
+    const nodeDerivedBytes = nodeCrypto.pbkdf2Sync(
+      '5839',
+      saltBytes,
+      PBKDF2_ITERATIONS,
+      32,
+      'sha256',
+    );
+    const nodeDerived = Array.from(nodeDerivedBytes, (b) => b.toString(16).padStart(2, '0')).join(
+      '',
+    );
+    expect(parts[3]).toBe(nodeDerived);
+
+    // Compatibilidad controlada de hashes heredados sha256$ + migración automática a PBKDF2
+    const legacySalt = '00112233445566778899aabbccddeeff';
+    const legacyDigest = await Crypto.digestStringAsync(
+      Crypto.CryptoDigestAlgorithm.SHA256,
+      `${legacySalt}:5839`,
+    );
+    const legacyHash = `sha256$${legacySalt}$${legacyDigest}`;
+    await SecureStore.setItemAsync('qash_pin_hash_v1', legacyHash);
+    expect(await verifyStoredPin('5839')).toBe(true);
+    const upgraded = await getStoredPinHash();
+    expect(upgraded).toMatch(/^pbkdf2_sha256\$10000\$/);
+
+    // Lockout exponencial sin reiniciar failedAttempts
+    await clearPinLockoutState();
+    expect(getLockoutDurationMs(4)).toBe(0);
+    expect(getLockoutDurationMs(5)).toBe(30_000);
+    expect(getLockoutDurationMs(6)).toBe(60_000);
+    expect(getLockoutDurationMs(7)).toBe(120_000);
+    expect(getLockoutDurationMs(8)).toBe(300_000);
+    expect(getLockoutDurationMs(9)).toBe(300_000);
+
+    for (let i = 1; i <= 4; i += 1) {
+      const f = await recordPinFailureAttempt();
+      expect(f.failedAttempts).toBe(i);
+      expect(f.lockedUntil).toBe(0);
+    }
+    const f5 = await recordPinFailureAttempt();
+    expect(f5.failedAttempts).toBe(5);
+    expect(f5.lockDurationSeconds).toBe(30);
+    const f6 = await recordPinFailureAttempt();
+    expect(f6.failedAttempts).toBe(6);
+    expect(f6.lockDurationSeconds).toBe(60);
+    await clearPinLockoutState();
+  });
+
+  test('neutralizeCsvFormula mitiga fórmulas precedidas por espacios, tabs y caracteres zero-width', () => {
+    expect(neutralizeCsvFormula('=CMD("calc")')).toBe("'=CMD(\"calc\")");
+    expect(neutralizeCsvFormula(' =CMD("calc")')).toBe("' =CMD(\"calc\")");
+    expect(neutralizeCsvFormula('\u200B+1+1')).toBe("'\u200B+1+1");
+    expect(neutralizeCsvFormula('\t@SUM(1,2)')).toBe("'\t@SUM(1,2)");
+    expect(neutralizeCsvFormula('-500')).toBe("'-500");
+    expect(neutralizeCsvFormula('Compra mercado D1')).toBe('Compra mercado D1');
   });
 });

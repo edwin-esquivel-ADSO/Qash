@@ -141,24 +141,30 @@ export const LoansScreen: React.FC = () => {
       return;
     }
 
-    addLoan({
-      tipo,
-      contacto_nombre: contacto,
-      monto_inicial: parsedPrincipal,
-      modo_interes: modoInteres,
-      tasa_o_valor_interes: parsedInterestInfo.value,
-      fecha_pactada: fechaPactada.trim() || undefined,
-      observaciones: observaciones.trim() || undefined,
-    });
+    try {
+      addLoan({
+        tipo,
+        contacto_nombre: contacto,
+        monto_inicial: parsedPrincipal,
+        modo_interes: modoInteres,
+        tasa_o_valor_interes: parsedInterestInfo.value,
+        fecha_pactada: fechaPactada.trim() || undefined,
+        observaciones: observaciones.trim() || undefined,
+      });
 
-    setContacto('');
-    setMontoRaw('');
-    setInteresRaw('');
-    setFechaPactada('');
-    setObservaciones('');
-    setModoInteres('ninguno');
-    setCreateError(null);
-    setCreateOpen(false);
+      setContacto('');
+      setMontoRaw('');
+      setInteresRaw('');
+      setFechaPactada('');
+      setObservaciones('');
+      setModoInteres('ninguno');
+      setCreateError(null);
+      setCreateOpen(false);
+    } catch (error) {
+      setCreateError(
+        error instanceof Error ? error.message : 'No se pudo guardar el préstamo.',
+      );
+    }
   };
 
   const handleConfirmPayment = () => {
@@ -439,6 +445,7 @@ export const LoansScreen: React.FC = () => {
                 }}
                 placeholder="Ej. Juan Pérez"
                 placeholderTextColor={colors.textMuted}
+                maxLength={80}
                 style={styles.input}
                 testID="loan-person-input"
               />
@@ -453,6 +460,7 @@ export const LoansScreen: React.FC = () => {
                 placeholder="Ej. 100000"
                 placeholderTextColor={colors.textMuted}
                 keyboardType="numeric"
+                maxLength={18}
                 style={styles.input}
                 testID="loan-amount-input"
               />
@@ -491,6 +499,7 @@ export const LoansScreen: React.FC = () => {
                     placeholder={modoInteres === 'porcentaje' ? 'Ej. 10' : 'Ej. 15000'}
                     placeholderTextColor={colors.textMuted}
                     keyboardType="numeric"
+                    maxLength={18}
                     style={styles.input}
                     testID="loan-interest-input"
                   />
@@ -515,6 +524,7 @@ export const LoansScreen: React.FC = () => {
                 }}
                 placeholder="Ej. 2026-12-30"
                 placeholderTextColor={colors.textMuted}
+                maxLength={16}
                 style={styles.input}
                 testID="loan-date-input"
               />
@@ -525,6 +535,7 @@ export const LoansScreen: React.FC = () => {
                 onChangeText={setObservaciones}
                 placeholder="Ej. Acuerdo por WhatsApp"
                 placeholderTextColor={colors.textMuted}
+                maxLength={160}
                 style={styles.input}
               />
 
@@ -573,6 +584,7 @@ export const LoansScreen: React.FC = () => {
               placeholder="Monto del abono"
               placeholderTextColor={colors.textMuted}
               keyboardType="numeric"
+              maxLength={18}
               style={styles.input}
               testID="loan-abono-input"
             />
@@ -581,6 +593,7 @@ export const LoansScreen: React.FC = () => {
               onChangeText={setAbonoNota}
               placeholder="Nota opcional (ej. Transferencia Nequi)"
               placeholderTextColor={colors.textMuted}
+              maxLength={120}
               style={styles.input}
             />
             {abonoError && <Text style={styles.errorText}>{abonoError}</Text>}

@@ -8,6 +8,8 @@ import { useAppTheme } from '../../styles/useAppTheme';
 import {
   clearPinLockoutState,
   loadPinLockoutState,
+  MAX_PIN_ATTEMPTS_BEFORE_LOCK,
+  recordPinFailureAttempt,
   savePinLockoutState,
   verifyStoredPin,
 } from '../../utils/pinSecurity';
@@ -17,9 +19,6 @@ interface PinLockOverlayProps {
   onUnlock: () => void;
   onBiometricPromptStateChange?: (active: boolean) => void;
 }
-
-const MAX_ATTEMPTS = 5;
-const LOCKOUT_MS = 30_000;
 
 export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
   biometriaEnabled = false,
@@ -39,19 +38,25 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
   useEffect(() => {
     let active = true;
     (async () => {
-      const persisted = await loadPinLockoutState();
-      if (!active) return;
-      const now = Date.now();
-      setFailedAttempts(persisted.failedAttempts);
-      if (persisted.lockedUntil > now) {
-        setLockedUntil(persisted.lockedUntil);
-        const secs = Math.ceil((persisted.lockedUntil - now) / 1000);
-        setErrorMsg(`Demasiados intentos. Espera ${secs}s para intentar de nuevo.`);
-      } else if (persisted.lockedUntil > 0) {
-        setLockedUntil(0);
-        await savePinLockoutState({ failedAttempts: persisted.failedAttempts, lockedUntil: 0 });
+      try {
+        const persisted = await loadPinLockoutState();
+        if (!active) return;
+        const now = Date.now();
+        setFailedAttempts(persisted.failedAttempts);
+        if (persisted.lockedUntil > now) {
+          setLockedUntil(persisted.lockedUntil);
+          const secs = Math.ceil((persisted.lockedUntil - now) / 1000);
+          setErrorMsg(`Demasiados intentos. Espera ${secs}s para intentar de nuevo.`);
+        } else if (persisted.lockedUntil > 0) {
+          setLockedUntil(0);
+          await savePinLockoutState({ failedAttempts: persisted.failedAttempts, lockedUntil: 0 });
+        }
+        setStateLoaded(true);
+      } catch {
+        if (active) {
+          setErrorMsg('No se pudo leer el estado de bloqueo seguro.');
+        }
       }
-      setStateLoaded(true);
     })();
     return () => {
       active = false;
@@ -80,24 +85,32 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
         return;
       }
 
-      const nextAttempts = failedAttempts + 1;
-      if (nextAttempts >= MAX_ATTEMPTS) {
-        const nextLockedUntil = now + LOCKOUT_MS;
-        setLockedUntil(nextLockedUntil);
-        setFailedAttempts(0);
-        await savePinLockoutState({ failedAttempts: 0, lockedUntil: nextLockedUntil });
-        setErrorMsg('Demasiados intentos fallidos. Bloqueado por 30 segundos.');
+      const failure = await recordPinFailureAttempt();
+      setFailedAttempts(failure.failedAttempts);
+      if (failure.lockedUntil > Date.now()) {
+        setLockedUntil(failure.lockedUntil);
+        setErrorMsg(
+          `Demasiados intentos fallidos (${failure.failedAttempts}). Bloqueado por ${failure.lockDurationSeconds} segundos.`,
+        );
       } else {
-        setFailedAttempts(nextAttempts);
-        await savePinLockoutState({ failedAttempts: nextAttempts, lockedUntil: 0 });
-        setErrorMsg(`PIN incorrecto (${nextAttempts}/${MAX_ATTEMPTS}).`);
+        setLockedUntil(0);
+        setErrorMsg(`PIN incorrecto (${failure.failedAttempts}/${MAX_PIN_ATTEMPTS_BEFORE_LOCK}).`);
       }
+    } catch {
+      setErrorMsg('No se pudo validar el PIN en el almacenamiento seguro del dispositivo.');
     } finally {
       setChecking(false);
     }
   };
 
   const handleBiometric = async () => {
+    if (!stateLoaded || checking) return;
+    const now = Date.now();
+    if (lockedUntil > now) {
+      const secs = Math.ceil((lockedUntil - now) / 1000);
+      setErrorMsg(`Acceso bloqueado temporalmente. Espera ${secs}s para usar biometría o PIN.`);
+      return;
+    }
     if (Platform.OS === 'web') {
       setErrorMsg('En navegador web usa tu PIN para desbloquear.');
       return;
@@ -112,7 +125,8 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
       onBiometricPromptStateChange?.(true);
       const res = await LocalAuthentication.authenticateAsync({
         promptMessage: 'Desbloquear Qash',
-        fallbackLabel: 'Usar PIN',
+        cancelLabel: 'Usar PIN',
+        disableDeviceFallback: true,
       });
       if (res.success) {
         setErrorMsg(null);

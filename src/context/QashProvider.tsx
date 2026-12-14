@@ -35,7 +35,12 @@ import type {
   RegisterLoanPaymentInput,
   TransactionFilters,
 } from '../types/services';
-import { calculateLoanTotal, isValidYmdDate } from '../utils/formatters';
+import {
+  calculateLoanTotal,
+  isValidEmail,
+  isValidYmdDate,
+  MAX_SAFE_MONETARY_AMOUNT,
+} from '../utils/formatters';
 import {
   clearPinLockoutState,
   clearStoredPinHash,
@@ -59,8 +64,11 @@ function sanitizeSnapshotForPersistence(snapshot: QashSnapshot): QashSnapshot {
   };
 }
 
-function neutralizeCsvFormula(raw: string): string {
-  if (/^[=+\-@\t\r]/.test(raw)) {
+const CSV_FORMULA_PREFIX_REGEX =
+  /^(?:[\s\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060\uFEFF]*[=+\-@\t\r]|[\t\r\n])/;
+
+export function neutralizeCsvFormula(raw: string): string {
+  if (CSV_FORMULA_PREFIX_REGEX.test(raw)) {
     return `'${raw}`;
   }
   return raw;
@@ -89,27 +97,40 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const legacyPin = parsed.profile.pin_codigo;
             let sanitized = sanitizeSnapshotForPersistence(parsed);
 
-            if (legacyPin && parsed.profile.pin_habilitado) {
-              const alreadyHashed = await hasStoredPinHash();
-              if (!alreadyHashed && /^\d{4,6}$/.test(legacyPin.trim())) {
-                await savePinHash(legacyPin.trim());
+            if (sanitized.profile.pin_habilitado) {
+              try {
+                if (legacyPin && /^\d{4,6}$/.test(legacyPin.trim())) {
+                  const alreadyHashed = await hasStoredPinHash();
+                  if (!alreadyHashed) {
+                    await savePinHash(legacyPin.trim());
+                  }
+                }
+                const hasHash = await hasStoredPinHash();
+                if (!hasHash && active) {
+                  // Fail-closed: conservar pin_habilitado=true para no abrir el Dashboard sin clave válida.
+                  setStorageError(
+                    'El bloqueo por PIN está activo, pero no se encontró la clave segura en este dispositivo. El acceso permanece bloqueado por seguridad.',
+                  );
+                }
+              } catch (secError) {
+                console.error('[QashProvider] Error verificando clave segura del PIN:', secError);
+                if (active) {
+                  setStorageError(
+                    'El bloqueo por PIN está activo, pero no se pudo acceder al almacenamiento seguro del dispositivo.',
+                  );
+                }
               }
             }
             if (legacyPin !== undefined) {
               await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
             }
-            if (sanitized.profile.pin_habilitado) {
-              const hasHash = await hasStoredPinHash();
-              if (!hasHash) {
-                sanitized = {
-                  ...sanitized,
-                  profile: { ...sanitized.profile, pin_habilitado: false },
-                };
-              }
-            }
             if (active) {
               setSnapshot(sanitized);
             }
+          } else if (active) {
+            setStorageError(
+              'Los datos locales tenían un formato inválido; se cargó una copia segura.',
+            );
           }
         }
       } catch (error) {
@@ -146,12 +167,27 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const addTransaction = useCallback(
     (input: CreateTransactionInput): Transaction => {
-      if (!Number.isFinite(input.monto) || Math.round(input.monto) <= 0) {
+      if (!Number.isFinite(input.monto)) {
         throw new Error('El monto de la transacción debe ser un número finito mayor a 0.');
       }
       const monto = Math.round(input.monto);
+      if (monto <= 0 || monto > MAX_SAFE_MONETARY_AMOUNT) {
+        throw new Error('El monto de la transacción supera el rango permitido.');
+      }
+      const matchingCat = snapshotRef.current.categories.find(
+        (c) => c.id === input.categoria_id && c.tipo === input.tipo,
+      );
+      if (!matchingCat) {
+        throw new Error('La categoría seleccionada no existe o no coincide con el tipo.');
+      }
+      if (
+        input.fecha_registro !== undefined &&
+        (!input.fecha_registro.trim() || !Number.isFinite(Date.parse(input.fecha_registro)))
+      ) {
+        throw new Error('La fecha de la transacción es inválida.');
+      }
       const rawAhorro = input.ahorro_asignado ?? 0;
-      if (input.tipo === 'ingreso' && !Number.isFinite(rawAhorro)) {
+      if (input.tipo === 'ingreso' && (!Number.isFinite(rawAhorro) || rawAhorro < 0)) {
         throw new Error('El monto asignado a ahorro debe ser un número válido.');
       }
       const ahorro =
@@ -167,7 +203,7 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
         tipo: input.tipo,
         descripcion: input.descripcion.trim() || (input.tipo === 'ingreso' ? 'Ingreso' : 'Gasto'),
         ubicacion: input.ubicacion?.trim() || undefined,
-        fecha_registro: input.fecha_registro ?? new Date().toISOString(),
+        fecha_registro: input.fecha_registro?.trim() ?? new Date().toISOString(),
         origen: input.origen ?? 'manual',
         ahorro_asignado: ahorro,
       };
@@ -193,8 +229,16 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const addLoan = useCallback(
     (input: CreateLoanInput): Loan => {
-      if (!Number.isFinite(input.monto_inicial) || Math.round(input.monto_inicial) <= 0) {
+      const cleanContact = input.contacto_nombre.trim();
+      if (!cleanContact) {
+        throw new Error('El nombre del contacto o entidad es obligatorio.');
+      }
+      if (!Number.isFinite(input.monto_inicial)) {
         throw new Error('El monto inicial del préstamo debe ser un número finito mayor a 0.');
+      }
+      const montoInicial = Math.round(input.monto_inicial);
+      if (montoInicial <= 0 || montoInicial > MAX_SAFE_MONETARY_AMOUNT) {
+        throw new Error('El monto inicial del préstamo está fuera del rango permitido.');
       }
       const rateOrFixed = input.tasa_o_valor_interes ?? 0;
       if (!Number.isFinite(rateOrFixed) || rateOrFixed < 0) {
@@ -204,15 +248,21 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
         throw new Error('Fecha pactada inválida. Usa formato YYYY-MM-DD.');
       }
 
-      const montoInicial = Math.round(input.monto_inicial);
       const normalizedInterest = input.modo_interes === 'ninguno' ? 0 : rateOrFixed;
       const total_a_pagar = calculateLoanTotal(montoInicial, input.modo_interes, normalizedInterest);
+      if (
+        !Number.isSafeInteger(total_a_pagar) ||
+        total_a_pagar < montoInicial ||
+        total_a_pagar > MAX_SAFE_MONETARY_AMOUNT * 2
+      ) {
+        throw new Error('El total calculado del préstamo excede el límite numérico seguro.');
+      }
 
       const loan: Loan = {
         id: makeId('loan'),
         usuario_id: snapshotRef.current.profile.id,
         tipo: input.tipo,
-        contacto_nombre: input.contacto_nombre.trim(),
+        contacto_nombre: cleanContact,
         monto_inicial: montoInicial,
         modo_interes: input.modo_interes,
         tasa_o_valor_interes: normalizedInterest,
@@ -247,7 +297,7 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const amount = Math.round(input.monto_abonado);
-      if (!Number.isFinite(amount) || amount <= 0) {
+      if (!Number.isFinite(amount) || amount <= 0 || amount > MAX_SAFE_MONETARY_AMOUNT) {
         return { ok: false, error: 'Ingresa un abono válido mayor a 0.' };
       }
       if (amount > currentLoan.saldo_pendiente) {
@@ -265,15 +315,21 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
         nota: input.nota?.trim() || undefined,
       };
 
-      persist((prev) => ({
-        ...prev,
-        loanPayments: [payment, ...prev.loanPayments],
-        loans: prev.loans.map((loan) =>
-          loan.id === input.prestamo_id
-            ? applyLoanPayment(loan, prev.loanPayments, payment)
-            : loan,
-        ),
-      }));
+      persist((prev) => {
+        const latestLoan = prev.loans.find((l) => l.id === input.prestamo_id);
+        if (!latestLoan || latestLoan.estado === 'saldado' || amount > latestLoan.saldo_pendiente) {
+          return prev;
+        }
+        return {
+          ...prev,
+          loanPayments: [payment, ...prev.loanPayments],
+          loans: prev.loans.map((loan) =>
+            loan.id === input.prestamo_id
+              ? applyLoanPayment(loan, prev.loanPayments, payment)
+              : loan,
+          ),
+        };
+      });
       return { ok: true, payment };
     },
     [persist],
@@ -307,12 +363,27 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const addSavingsGoal = useCallback(
     (input: CreateSavingsGoalInput): SavingsGoal => {
-      if (!Number.isFinite(input.monto_objetivo) || Math.round(input.monto_objetivo) <= 0) {
+      const cleanTitle = input.titulo.trim();
+      if (!cleanTitle) {
+        throw new Error('El título de la meta de ahorro es obligatorio.');
+      }
+      if (!Number.isFinite(input.monto_objetivo)) {
         throw new Error('El monto objetivo de la meta debe ser un número finito mayor a 0.');
+      }
+      const objetivo = Math.round(input.monto_objetivo);
+      if (objetivo <= 0 || objetivo > MAX_SAFE_MONETARY_AMOUNT) {
+        throw new Error('El monto objetivo de la meta está fuera del rango permitido.');
       }
       const initialVal = input.monto_actual ?? 0;
       if (!Number.isFinite(initialVal) || initialVal < 0) {
         throw new Error('El aporte inicial de la meta debe ser un número finito mayor o igual a 0.');
+      }
+      const inicial = Math.round(initialVal);
+      if (inicial > MAX_SAFE_MONETARY_AMOUNT) {
+        throw new Error('El aporte inicial supera el rango permitido.');
+      }
+      if (inicial > computeAccountingSummary(snapshotRef.current).saldo_disponible) {
+        throw new Error('El aporte inicial supera tu saldo disponible actual.');
       }
       if (input.fecha_limite?.trim() && !isValidYmdDate(input.fecha_limite.trim())) {
         throw new Error('Fecha límite inválida. Usa formato YYYY-MM-DD.');
@@ -321,9 +392,9 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const goal: SavingsGoal = {
         id: makeId('goal'),
         usuario_id: snapshotRef.current.profile.id,
-        titulo: input.titulo.trim(),
-        monto_objetivo: Math.round(input.monto_objetivo),
-        monto_actual: Math.round(initialVal),
+        titulo: cleanTitle,
+        monto_objetivo: objetivo,
+        monto_actual: inicial,
         fecha_limite: input.fecha_limite?.trim() || undefined,
         icono: input.icono ?? 'sparkles-outline',
         color: input.color ?? '#10B981',
@@ -343,8 +414,12 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { ok: false, error: 'Ingresa un monto válido mayor a 0.' };
       }
       const safeAmount = Math.round(amount);
-      if (!Number.isFinite(safeAmount) || safeAmount <= 0) {
-        return { ok: false, error: 'Ingresa un monto válido mayor a 0.' };
+      if (!Number.isFinite(safeAmount) || safeAmount <= 0 || safeAmount > MAX_SAFE_MONETARY_AMOUNT) {
+        return { ok: false, error: 'Ingresa un monto válido dentro del rango permitido.' };
+      }
+      const targetExists = snapshotRef.current.savingsGoals.some((g) => g.id === goalId);
+      if (!targetExists) {
+        return { ok: false, error: 'Meta de ahorro no encontrada.' };
       }
 
       const currentSummary = computeAccountingSummary(snapshotRef.current);
@@ -355,14 +430,22 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       }
 
-      persist((prev) => ({
-        ...prev,
-        savingsGoals: prev.savingsGoals.map((goal) =>
-          goal.id === goalId
-            ? { ...goal, monto_actual: goal.monto_actual + safeAmount }
-            : goal,
-        ),
-      }));
+      persist((prev) => {
+        const latestGoal = prev.savingsGoals.find((g) => g.id === goalId);
+        if (!latestGoal) return prev;
+        const latestSummary = computeAccountingSummary(prev);
+        if (safeAmount > latestSummary.saldo_disponible) {
+          return prev;
+        }
+        return {
+          ...prev,
+          savingsGoals: prev.savingsGoals.map((goal) =>
+            goal.id === goalId
+              ? { ...goal, monto_actual: goal.monto_actual + safeAmount }
+              : goal,
+          ),
+        };
+      });
       return { ok: true };
     },
     [persist],
@@ -380,9 +463,13 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const addCategory = useCallback(
     (input: CreateCategoryInput): Category => {
+      const cleanName = input.nombre.trim();
+      if (!cleanName) {
+        throw new Error('El nombre de la categoría no puede estar vacío.');
+      }
       const category: Category = {
         id: makeId('cat'),
-        nombre: input.nombre.trim(),
+        nombre: cleanName,
         tipo: input.tipo,
         icono: input.icono,
         color: input.color,
@@ -429,11 +516,68 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const updateProfile = useCallback(
     (patch: Partial<UserProfile>) => {
-      const { pin_codigo: _ignoredPin, ...safePatch } = patch;
-      persist((prev) => ({
-        ...prev,
-        profile: { ...prev.profile, ...safePatch },
-      }));
+      const safePatch: Partial<UserProfile> = {};
+      if (typeof patch.nombre === 'string' && patch.nombre.trim()) {
+        safePatch.nombre = patch.nombre.trim().slice(0, 80);
+      }
+      if (typeof patch.email === 'string' && isValidEmail(patch.email.trim())) {
+        safePatch.email = patch.email.trim().slice(0, 120);
+      }
+      if (patch.moneda === 'COP' || patch.moneda === 'USD' || patch.moneda === 'EUR') {
+        safePatch.moneda = patch.moneda;
+      }
+      if (patch.tema === 'claro' || patch.tema === 'oscuro') {
+        safePatch.tema = patch.tema;
+      }
+      if (typeof patch.pin_habilitado === 'boolean') {
+        safePatch.pin_habilitado = patch.pin_habilitado;
+      }
+      if (typeof patch.biometria_habilitada === 'boolean') {
+        safePatch.biometria_habilitada = patch.biometria_habilitada;
+      }
+      if (typeof patch.notificaciones_habilitadas === 'boolean') {
+        safePatch.notificaciones_habilitadas = patch.notificaciones_habilitadas;
+      }
+      if (patch.modo_ahorro_default === 'porcentaje' || patch.modo_ahorro_default === 'fijo') {
+        safePatch.modo_ahorro_default = patch.modo_ahorro_default;
+      }
+      if (
+        typeof patch.porcentaje_ahorro_default === 'number' &&
+        Number.isFinite(patch.porcentaje_ahorro_default)
+      ) {
+        safePatch.porcentaje_ahorro_default = Math.min(
+          100,
+          Math.max(0, Math.round(patch.porcentaje_ahorro_default)),
+        );
+      }
+      if (
+        typeof patch.monto_ahorro_default === 'number' &&
+        Number.isFinite(patch.monto_ahorro_default)
+      ) {
+        safePatch.monto_ahorro_default = Math.min(
+          MAX_SAFE_MONETARY_AMOUNT,
+          Math.max(0, Math.round(patch.monto_ahorro_default)),
+        );
+      }
+
+      persist((prev) => {
+        const nextPinEnabled = safePatch.pin_habilitado ?? prev.profile.pin_habilitado;
+        const nextBiometria =
+          nextPinEnabled && safePatch.biometria_habilitada !== undefined
+            ? safePatch.biometria_habilitada
+            : nextPinEnabled
+              ? prev.profile.biometria_habilitada
+              : false;
+        return {
+          ...prev,
+          profile: {
+            ...prev.profile,
+            ...safePatch,
+            id: prev.profile.id,
+            biometria_habilitada: nextBiometria,
+          },
+        };
+      });
     },
     [persist],
   );
@@ -443,6 +587,10 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const current = snapshotRef.current;
       const item = current.pendingNotifications.find((n) => n.id === notificationId);
       if (!item) return null;
+      const catValid = current.categories.some(
+        (c) => c.id === categoria_id && c.tipo === item.tipo,
+      );
+      if (!catValid) return null;
 
       let ahorroAsignado: number | undefined;
       if (item.tipo === 'ingreso') {
@@ -455,20 +603,23 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
             Math.max(0, Math.round(current.profile.monto_ahorro_default ?? 0)),
           );
         } else {
-          ahorroAsignado = Math.round(
-            (item.monto * current.profile.porcentaje_ahorro_default) / 100,
+          const clampedPct = Math.min(
+            100,
+            Math.max(0, current.profile.porcentaje_ahorro_default),
           );
+          ahorroAsignado = Math.min(item.monto, Math.round((item.monto * clampedPct) / 100));
         }
       }
 
+      const cleanMerchant = item.comercio_o_contacto?.trim();
       const tx: Transaction = {
         id: makeId('tx'),
         usuario_id: current.profile.id,
         categoria_id,
         monto: item.monto,
         tipo: item.tipo,
-        descripcion: `${item.app_origen.toUpperCase()}: ${item.comercio_o_contacto ?? 'Movimiento detectado'}`,
-        ubicacion: ubicacion?.trim() || item.comercio_o_contacto,
+        descripcion: `${item.app_origen.toUpperCase()}: ${cleanMerchant || 'Movimiento detectado'}`,
+        ubicacion: ubicacion?.trim() || cleanMerchant || undefined,
         fecha_registro: item.fecha_detectada,
         origen: 'notificacion',
         ahorro_asignado: ahorroAsignado,
@@ -496,8 +647,8 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const simulateIncomingNotification = useCallback(
     (item: Omit<PendingNotificationItem, 'id' | 'fecha_detectada'>): PendingNotificationItem => {
-      if (!Number.isFinite(item.monto) || item.monto <= 0) {
-        throw new Error('El monto de la notificación simulada debe ser mayor a 0.');
+      if (!Number.isFinite(item.monto) || item.monto <= 0 || item.monto > MAX_SAFE_MONETARY_AMOUNT) {
+        throw new Error('El monto de la notificación simulada debe ser válido y mayor a 0.');
       }
       const created: PendingNotificationItem = {
         ...item,
@@ -523,7 +674,8 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       'id,fecha_registro,tipo,categoria_id,monto,descripcion,ubicacion,origen,ahorro_asignado';
     const escape = (v: string | number | undefined) => {
       const str = v === undefined ? '' : String(v);
-      const neutralized = neutralizeCsvFormula(str);
+      const singleLine = str.replace(/[\r\n]+/g, ' ');
+      const neutralized = neutralizeCsvFormula(singleLine);
       return `"${neutralized.replace(/"/g, '""')}"`;
     };
     const rows = snapshot.transactions.map((t) =>

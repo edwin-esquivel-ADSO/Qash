@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react-nativ
 import React from 'react';
 import App from '../../App';
 import { createInitialSeedSnapshot } from '../modules/shared/seedData';
-import { savePinHash } from '../utils/pinSecurity';
+import { savePinHash, savePinLockoutState } from '../utils/pinSecurity';
 
 jest.setTimeout(25000);
 
@@ -202,6 +202,7 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
     // 3) Activar PIN fuerte, fallar 1 intento, desmontar y volver a montar: el contador debe persistir (2/5)
     await fireEvent.changeText(screen.getByTestId('profile-pin-input'), '6482');
     await fireEvent(screen.getByTestId('pin-enable-switch'), 'valueChange', true);
+    await screen.findByTestId('profile-lock-now-btn');
 
     // Intentar desactivar PIN sin PIN actual -> bloqueado
     await fireEvent(screen.getByTestId('pin-enable-switch'), 'valueChange', false);
@@ -222,5 +223,101 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
     await fireEvent.changeText(screen.getByTestId('pin-unlock-input'), '6482');
     await fireEvent.press(screen.getByTestId('pin-unlock-btn'));
     expect(await screen.findByText('Saldo Disponible Real')).toBeTruthy();
+  });
+
+  test('Fail-closed sin hash seguro, backoff exponencial de bloqueo y bloqueo biométrico durante lockout', async () => {
+    // 1) Snapshot indica PIN habilitado pero SecureStore NO tiene hash -> debe permanecer bloqueado (nunca abrir Dashboard)
+    const missingHashSnap = createInitialSeedSnapshot();
+    missingHashSnap.profile.pin_habilitado = true;
+    await AsyncStorage.setItem('@qash_snapshot_v1', JSON.stringify(missingHashSnap));
+
+    await render(<App />);
+    expect(await screen.findByText('Qash Bloqueado')).toBeTruthy();
+    expect(screen.queryByText('Saldo Disponible Real')).toBeNull();
+
+    // 2) Con hash válido y 5 intentos fallidos cuyo bloqueo de 30s ya expiró, el 6.º fallo aplica 60s y bloquea biometría
+    await AsyncStorage.clear();
+    await AsyncStorage.setItem(
+      '@qash_snapshot_v1',
+      JSON.stringify({
+        ...missingHashSnap,
+        profile: { ...missingHashSnap.profile, biometria_habilitada: true },
+      }),
+    );
+    await savePinHash('7429');
+    await savePinLockoutState({
+      failedAttempts: 5,
+      lockedUntil: Date.now() - 1000,
+    });
+
+    await render(<App />);
+    await fireEvent.changeText(await screen.findByTestId('pin-unlock-input'), '9998');
+    await fireEvent.press(screen.getByTestId('pin-unlock-btn'));
+    expect(await screen.findByText(/Bloqueado por 60 segundos/)).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId('pin-biometric-btn'));
+    expect(await screen.findByText(/Acceso bloqueado temporalmente/)).toBeTruthy();
+  });
+
+  test('Hardening Ronda 2: rechazo de porcentajes/fijos corruptos, CSV con espacios iniciales, confirmación al borrar categoría y PIN para restaurar', async () => {
+    await render(<App />);
+
+    // 1) QuickTransactionModal rechaza "20abc" en % ahorro y "abc" en monto fijo
+    await fireEvent.press(await screen.findByTestId('global-fab-btn'));
+    await fireEvent.press(screen.getByTestId('modal-type-income'));
+    await fireEvent.changeText(screen.getByTestId('quick-amount-input'), '50000');
+    await fireEvent.changeText(screen.getByTestId('quick-savings-custom-pct'), '20abc');
+    await fireEvent.press(screen.getByTestId('quick-save-btn'));
+    expect(await screen.findByText('El porcentaje de ahorro debe estar entre 0% y 100%.')).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId('quick-savings-mode-fixed'));
+    await fireEvent.changeText(screen.getByTestId('quick-savings-custom-fixed'), 'abc');
+    await fireEvent.press(screen.getByTestId('quick-save-btn'));
+    expect(
+      await screen.findByText('Ingresa un monto fijo numérico válido mayor o igual a 0.'),
+    ).toBeTruthy();
+
+    // 2) Guardar gasto con payload CSV con espacio líder y carácter BiDi/zero-width
+    await fireEvent.press(screen.getByTestId('modal-type-expense'));
+    await fireEvent.changeText(screen.getByTestId('quick-desc-input'), ' =CMD("calc")');
+    await fireEvent.changeText(screen.getByTestId('quick-location-input'), '\u200B+SUM(1,2)');
+    await fireEvent.press(screen.getByTestId('quick-save-btn'));
+
+    await fireEvent.press(await screen.findByTestId('tab-profile'));
+    await fireEvent.press(await screen.findByTestId('export-csv-btn'));
+    expect(await screen.findByText(/'=CMD/)).toBeTruthy();
+    expect(screen.getByText(/'\u200B\+SUM/)).toBeTruthy();
+    await fireEvent.press(screen.getByText('Cerrar'));
+
+    // 3) Biometría bloqueada si no hay PIN local configurado
+    await fireEvent(screen.getByTestId('biometric-enable-switch'), 'valueChange', true);
+    expect(
+      await screen.findByText(/Activa primero el bloqueo por PIN local/),
+    ).toBeTruthy();
+
+    // 4) Borrar categoría exige confirmación explícita en modal
+    await fireEvent.press(screen.getByTestId('category-delete-cat-food'));
+    expect(await screen.findByText(/¿Eliminar la categoría/)).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('category-delete-confirm-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('category-delete-cat-food')).toBeNull();
+    });
+
+    // 5) Restaurar demo exige PIN actual cuando el PIN está habilitado
+    await fireEvent.changeText(screen.getByTestId('profile-pin-input'), '5839');
+    await fireEvent(screen.getByTestId('pin-enable-switch'), 'valueChange', true);
+    await screen.findByTestId('profile-lock-now-btn');
+    await fireEvent.press(screen.getByTestId('profile-reset-demo-btn'));
+    expect(await screen.findByText('¿Restaurar datos demo?')).toBeTruthy();
+
+    await fireEvent.changeText(screen.getByTestId('profile-reset-pin-input'), '9998');
+    await fireEvent.press(screen.getByTestId('profile-reset-confirm-btn'));
+    expect(await screen.findByText(/PIN actual incorrecto/)).toBeTruthy();
+
+    await fireEvent.changeText(screen.getByTestId('profile-reset-pin-input'), '5839');
+    await fireEvent.press(screen.getByTestId('profile-reset-confirm-btn'));
+    await waitFor(() => {
+      expect(screen.queryByText('¿Restaurar datos demo?')).toBeNull();
+    });
   });
 });
