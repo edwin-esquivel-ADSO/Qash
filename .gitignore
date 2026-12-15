@@ -31,3 +31,7 @@ coverage/
 .gradle/
 *.apk
 *.aab
+
+# Expo native prebuild directories (generated from app.json + plugins)
+/android/
+/ios/
