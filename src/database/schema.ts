@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 3;
 
 export const PRAGMA_STATEMENTS = [
   'PRAGMA foreign_keys = ON;',
@@ -115,7 +115,124 @@ export const MIGRATION_V1_STATEMENTS = [
     ON metas_ahorro (usuario_id);`,
 ] as const;
 
+export const MIGRATION_V2_STATEMENTS = [
+  `ALTER TABLE usuarios
+   ADD COLUMN modo_ahorro_default TEXT NOT NULL DEFAULT 'porcentaje'
+   CHECK (modo_ahorro_default IN ('porcentaje', 'fijo'));`,
+  `ALTER TABLE usuarios
+   ADD COLUMN monto_ahorro_default INTEGER NOT NULL DEFAULT 0
+   CHECK (monto_ahorro_default >= 0);`,
+  `ALTER TABLE metas_ahorro
+   ADD COLUMN monto_desde_disponible INTEGER NOT NULL DEFAULT 0
+   CHECK (monto_desde_disponible >= 0 AND monto_desde_disponible <= monto_actual);`,
+  `UPDATE metas_ahorro
+   SET monto_desde_disponible = MIN(
+     monto_actual,
+     MAX(
+       0,
+       MAX(
+         0,
+         COALESCE(
+           (SELECT SUM(m_tot.monto_actual)
+            FROM metas_ahorro m_tot
+            WHERE m_tot.usuario_id = metas_ahorro.usuario_id),
+           0
+         ) - COALESCE(
+           (SELECT SUM(COALESCE(t.ahorro_asignado, 0))
+            FROM transacciones t
+            WHERE t.usuario_id = metas_ahorro.usuario_id AND t.tipo = 'ingreso'),
+           0
+         )
+       ) - COALESCE(
+         (SELECT SUM(m_prev.monto_actual)
+          FROM metas_ahorro m_prev
+          WHERE m_prev.usuario_id = metas_ahorro.usuario_id AND m_prev.rowid < metas_ahorro.rowid),
+         0
+       )
+     )
+   )
+   WHERE monto_actual > 0;`,
+] as const;
+
+export const MIGRATION_V3_STATEMENTS = [
+  `ALTER TABLE categorias
+   ADD COLUMN usuario_id TEXT REFERENCES usuarios(id) ON DELETE CASCADE;`,
+  `CREATE INDEX IF NOT EXISTS idx_categorias_usuario
+    ON categorias (usuario_id, tipo);`,
+  `CREATE TABLE IF NOT EXISTS categorias_ocultas_usuario (
+    usuario_id TEXT NOT NULL,
+    categoria_id TEXT NOT NULL,
+    PRIMARY KEY (usuario_id, categoria_id),
+    FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE,
+    FOREIGN KEY (categoria_id) REFERENCES categorias(id) ON DELETE CASCADE
+  );`,
+  `CREATE TABLE IF NOT EXISTS notificaciones_pendientes_v3 (
+    id TEXT PRIMARY KEY,
+    usuario_id TEXT NOT NULL,
+    app_origen TEXT NOT NULL CHECK (app_origen IN ('nequi', 'daviplata', 'bancolombia')),
+    tipo TEXT NOT NULL CHECK (tipo IN ('ingreso', 'gasto')),
+    monto INTEGER NOT NULL CHECK (monto > 0),
+    comercio_o_contacto TEXT,
+    texto_original TEXT NOT NULL,
+    fecha_detectada TEXT NOT NULL,
+    dedupe_key TEXT,
+    UNIQUE (usuario_id, dedupe_key),
+    FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE
+  );`,
+  `CREATE TABLE IF NOT EXISTS notificaciones_pendientes_legacy_cuarentena (
+    id TEXT PRIMARY KEY,
+    app_origen TEXT NOT NULL CHECK (app_origen IN ('nequi', 'daviplata', 'bancolombia')),
+    tipo TEXT NOT NULL CHECK (tipo IN ('ingreso', 'gasto')),
+    monto INTEGER NOT NULL CHECK (monto > 0),
+    comercio_o_contacto TEXT,
+    texto_original TEXT NOT NULL,
+    fecha_detectada TEXT NOT NULL,
+    dedupe_key TEXT,
+    archived_at TEXT NOT NULL
+  );`,
+  `INSERT INTO notificaciones_pendientes_v3 (
+     id, usuario_id, app_origen, tipo, monto, comercio_o_contacto,
+     texto_original, fecha_detectada, dedupe_key
+   )
+   SELECT
+     np.id,
+     (SELECT u.id FROM usuarios u LIMIT 1),
+     np.app_origen,
+     np.tipo,
+     np.monto,
+     np.comercio_o_contacto,
+     np.texto_original,
+     np.fecha_detectada,
+     np.dedupe_key
+   FROM notificaciones_pendientes np
+   WHERE (SELECT COUNT(*) FROM usuarios) <= 1;`,
+  `INSERT OR IGNORE INTO notificaciones_pendientes_legacy_cuarentena (
+     id, app_origen, tipo, monto, comercio_o_contacto,
+     texto_original, fecha_detectada, dedupe_key, archived_at
+   )
+   SELECT
+     np.id,
+     np.app_origen,
+     np.tipo,
+     np.monto,
+     np.comercio_o_contacto,
+     np.texto_original,
+     np.fecha_detectada,
+     np.dedupe_key,
+     CURRENT_TIMESTAMP
+   FROM notificaciones_pendientes np
+   WHERE (SELECT COUNT(*) FROM usuarios) > 1;`,
+  `DROP TABLE notificaciones_pendientes;`,
+  `ALTER TABLE notificaciones_pendientes_v3 RENAME TO notificaciones_pendientes;`,
+  `CREATE INDEX IF NOT EXISTS idx_notificaciones_usuario_fecha
+    ON notificaciones_pendientes (usuario_id, fecha_detectada DESC);`,
+] as const;
+
 export const DATABASE_MIGRATIONS: ReadonlyArray<{
   version: number;
   statements: readonly string[];
-}> = [{ version: 1, statements: MIGRATION_V1_STATEMENTS }];
+}> = [
+  { version: 1, statements: MIGRATION_V1_STATEMENTS },
+  { version: 2, statements: MIGRATION_V2_STATEMENTS },
+  { version: 3, statements: MIGRATION_V3_STATEMENTS },
+];

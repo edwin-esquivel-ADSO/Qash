@@ -20,6 +20,17 @@
     "android": {
       "package": "com.adso.qash",
       "allowBackup": false,
+      "blockedPermissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.READ_PHONE_STATE",
+        "android.permission.READ_CONTACTS"
+      ],
       "adaptiveIcon": {
         "foregroundImage": "./src/assets/logos/qash-adaptive-icon.png",
         "backgroundColor": "#0B1220"
@@ -39,7 +50,8 @@
           "faceIDPermission": "Permitir a Qash usar Face ID para proteger el acceso a tus finanzas."
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      "./src/services/notifications/withQashNotificationListener"
     ]
   }
 }

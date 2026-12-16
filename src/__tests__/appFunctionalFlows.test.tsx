@@ -202,6 +202,7 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
     // 3) Activar PIN fuerte, fallar 1 intento, desmontar y volver a montar: el contador debe persistir (2/5)
     await fireEvent.changeText(screen.getByTestId('profile-pin-input'), '6482');
     await fireEvent(screen.getByTestId('pin-enable-switch'), 'valueChange', true);
+    await screen.findByTestId('profile-lock-now-btn');
 
     // Intentar desactivar PIN sin PIN actual -> bloqueado
     await fireEvent(screen.getByTestId('pin-enable-switch'), 'valueChange', false);

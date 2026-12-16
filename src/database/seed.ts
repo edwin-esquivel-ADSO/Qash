@@ -10,6 +10,8 @@ export const DEFAULT_USER_PROFILE: UserProfile = {
   moneda: 'COP',
   tema: 'claro',
   porcentaje_ahorro_default: 20,
+  modo_ahorro_default: 'porcentaje',
+  monto_ahorro_default: 0,
   pin_habilitado: false,
   biometria_habilitada: false,
   notificaciones_habilitadas: true,
@@ -32,28 +34,38 @@ export const INITIAL_CATEGORIES: readonly Category[] = [
  */
 export async function seedInitialData(db: IQashDatabase): Promise<void> {
   const nowIso = new Date().toISOString();
-
-  await db.runAsync(
-    `INSERT OR IGNORE INTO usuarios (
-      id, nombre, email, moneda, tema, porcentaje_ahorro_default,
-      pin_habilitado, pin_hash, biometria_habilitada, notificaciones_habilitadas,
-      created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      DEFAULT_USER_PROFILE.id,
-      DEFAULT_USER_PROFILE.nombre,
-      DEFAULT_USER_PROFILE.email,
-      DEFAULT_USER_PROFILE.moneda,
-      DEFAULT_USER_PROFILE.tema ?? 'claro',
-      DEFAULT_USER_PROFILE.porcentaje_ahorro_default,
-      DEFAULT_USER_PROFILE.pin_habilitado ? 1 : 0,
-      null,
-      DEFAULT_USER_PROFILE.biometria_habilitada ? 1 : 0,
-      DEFAULT_USER_PROFILE.notificaciones_habilitadas ? 1 : 0,
-      nowIso,
-      nowIso,
-    ],
+  const userCountRow = await db.getFirstAsync<{ total: number }>(
+    'SELECT COUNT(*) AS total FROM usuarios',
   );
+
+  // Solo siembra la cuenta base en instalaciones vacías; si fue eliminada intencionalmente
+  // habiendo otras cuentas registradas, no debe resucitar sin autenticación.
+  if ((userCountRow?.total ?? 0) === 0) {
+    await db.runAsync(
+      `INSERT OR IGNORE INTO usuarios (
+        id, nombre, email, moneda, tema, porcentaje_ahorro_default,
+        modo_ahorro_default, monto_ahorro_default,
+        pin_habilitado, pin_hash, biometria_habilitada, notificaciones_habilitadas,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        DEFAULT_USER_PROFILE.id,
+        DEFAULT_USER_PROFILE.nombre,
+        DEFAULT_USER_PROFILE.email,
+        DEFAULT_USER_PROFILE.moneda,
+        DEFAULT_USER_PROFILE.tema ?? 'claro',
+        DEFAULT_USER_PROFILE.porcentaje_ahorro_default,
+        DEFAULT_USER_PROFILE.modo_ahorro_default ?? 'porcentaje',
+        DEFAULT_USER_PROFILE.monto_ahorro_default ?? 0,
+        DEFAULT_USER_PROFILE.pin_habilitado ? 1 : 0,
+        null,
+        DEFAULT_USER_PROFILE.biometria_habilitada ? 1 : 0,
+        DEFAULT_USER_PROFILE.notificaciones_habilitadas ? 1 : 0,
+        nowIso,
+        nowIso,
+      ],
+    );
+  }
 
   for (const cat of INITIAL_CATEGORIES) {
     await db.runAsync(
