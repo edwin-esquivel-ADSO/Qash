@@ -17,12 +17,27 @@ import { useQash } from '../../context/QashProvider';
 import { radii, spacing, typography, type ThemeColors } from '../../styles/theme';
 import { useAppTheme } from '../../styles/useAppTheme';
 import type { SavingsGoal, SavingsRuleMode } from '../../types/models';
-import { formatCurrency, isValidYmdDate, parseAmountInput } from '../../utils/formatters';
+import {
+  computeGoalFundingCapacity,
+} from '../shared/qashAccounting';
+import {
+  formatCalendarYmd,
+  formatCurrency,
+  getRelativeLocalYmd,
+  parseAmountInput,
+  parseHumanDateToYmd,
+  sanitizePositiveAmountInput,
+} from '../../utils/formatters';
 
 export const SavingsScreen: React.FC = () => {
   const {
     profile,
     summary,
+    transactions,
+    loanPayments,
+    loans,
+    categories,
+    pendingNotifications,
     savingsGoals,
     updateProfile,
     addSavingsGoal,
@@ -53,9 +68,40 @@ export const SavingsScreen: React.FC = () => {
 
   const [contributeTarget, setContributeTarget] = useState<SavingsGoal | null>(null);
   const [aporteRaw, setAporteRaw] = useState('');
+  const [aporteSource, setAporteSource] = useState<'auto' | 'reserve'>('auto');
   const [aporteError, setAporteError] = useState<string | null>(null);
 
   const [deleteGoalTarget, setDeleteGoalTarget] = useState<SavingsGoal | null>(null);
+
+  const fundingOverview = useMemo(
+    () =>
+      computeGoalFundingCapacity(
+        {
+          profile,
+          categories,
+          transactions,
+          loans,
+          loanPayments,
+          savingsGoals,
+          pendingNotifications,
+        },
+        parseAmountInput(aporteRaw),
+      ),
+    [
+      profile,
+      categories,
+      transactions,
+      loans,
+      loanPayments,
+      savingsGoals,
+      pendingNotifications,
+      aporteRaw,
+    ],
+  );
+  const totalEnMetas = useMemo(
+    () => savingsGoals.reduce((acc, g) => acc + Math.max(0, g.monto_actual), 0),
+    [savingsGoals],
+  );
 
   useEffect(() => {
     setRuleMode(profile.modo_ahorro_default ?? 'porcentaje');
@@ -133,16 +179,21 @@ export const SavingsScreen: React.FC = () => {
       }
     }
     const initial = inicialRaw.trim() ? parseAmountInput(inicialRaw) : 0;
-    if (fechaLimite.trim() && !isValidYmdDate(fechaLimite.trim())) {
-      setGoalError('Fecha límite inválida. Usa formato YYYY-MM-DD (ej. 2027-06-01).');
-      return;
+    let normalizedLimit: string | undefined;
+    if (fechaLimite.trim()) {
+      const ymd = parseHumanDateToYmd(fechaLimite.trim());
+      if (!ymd) {
+        setGoalError('Fecha inválida. Escribe DD/MM/AAAA o AAAA-MM-DD (ej. 01/06/2027).');
+        return;
+      }
+      normalizedLimit = ymd;
     }
     try {
       addSavingsGoal({
         titulo,
         monto_objetivo: target,
         monto_actual: initial,
-        fecha_limite: fechaLimite.trim() || undefined,
+        fecha_limite: normalizedLimit,
       });
       setTitulo('');
       setObjetivoRaw('');
@@ -160,13 +211,14 @@ export const SavingsScreen: React.FC = () => {
   const handleContribute = () => {
     if (!contributeTarget) return;
     const amount = parseAmountInput(aporteRaw);
-    const result = contributeToGoal(contributeTarget.id, amount);
+    const result = contributeToGoal(contributeTarget.id, amount, aporteSource);
     if (!result.ok) {
       setAporteError(result.error ?? 'No se pudo realizar el aporte.');
       return;
     }
     setContributeTarget(null);
     setAporteRaw('');
+    setAporteSource('auto');
     setAporteError(null);
   };
 
@@ -216,6 +268,20 @@ export const SavingsScreen: React.FC = () => {
               {formatCurrency(summary.total_gastos, profile.moneda)}
             </Text>
           </View>
+        </View>
+
+        <View style={styles.reserveExplainerBox}>
+          <Text style={styles.reserveExplainerLine}>
+            • <Text style={{ fontWeight: '700' }}>Reserva de ahorro libre:</Text>{' '}
+            {formatCurrency(fundingOverview.freeReserve, profile.moneda)} (dinero ya ahorrado sin
+            asignar a una meta)
+          </Text>
+          <Text style={styles.reserveExplainerLine}>
+            • <Text style={{ fontWeight: '700' }}>Guardado en metas:</Text>{' '}
+            {formatCurrency(totalEnMetas, profile.moneda)} ·{' '}
+            <Text style={{ fontWeight: '700' }}>Disponible para gastar:</Text>{' '}
+            {formatCurrency(summary.saldo_disponible, profile.moneda)}
+          </Text>
         </View>
 
         <Text style={styles.ruleTitle}>
@@ -304,7 +370,7 @@ export const SavingsScreen: React.FC = () => {
             <TextInput
               value={customFixedRaw}
               onChangeText={(val) => {
-                setCustomFixedRaw(val);
+                setCustomFixedRaw(sanitizePositiveAmountInput(val));
                 if (ruleError) setRuleError(null);
               }}
               placeholder="Monto fijo (ej. 100000)"
@@ -364,7 +430,7 @@ export const SavingsScreen: React.FC = () => {
                       </Text>
                       {goal.fecha_limite && (
                         <Text style={styles.goalDeadline} numberOfLines={1}>
-                          Fecha límite: {goal.fecha_limite}
+                          Fecha límite: {formatCalendarYmd(goal.fecha_limite)}
                         </Text>
                       )}
                     </View>
@@ -395,6 +461,7 @@ export const SavingsScreen: React.FC = () => {
                     onPress={() => {
                       setContributeTarget(goal);
                       setAporteRaw('');
+                      setAporteSource('auto');
                       setAporteError(null);
                     }}
                     style={{ flex: 1 }}
@@ -424,6 +491,7 @@ export const SavingsScreen: React.FC = () => {
         <View style={styles.backdropCenter}>
           <View style={styles.dialog}>
             <Text style={styles.cardTitle}>Nueva Meta de Ahorro</Text>
+            <Text style={styles.fieldLabel}>Nombre de tu meta</Text>
             <TextInput
               value={titulo}
               onChangeText={(val) => {
@@ -436,10 +504,11 @@ export const SavingsScreen: React.FC = () => {
               style={styles.input}
               testID="goal-title-input"
             />
+            <Text style={styles.fieldLabel}>¿Cuánto dinero quieres juntar? ({profile.moneda})</Text>
             <TextInput
               value={objetivoRaw}
               onChangeText={(val) => {
-                setObjetivoRaw(val);
+                setObjetivoRaw(sanitizePositiveAmountInput(val));
                 if (goalError) setGoalError(null);
               }}
               placeholder="Monto objetivo (ej. 1000000)"
@@ -449,10 +518,11 @@ export const SavingsScreen: React.FC = () => {
               style={styles.input}
               testID="goal-target-input"
             />
+            <Text style={styles.fieldLabel}>Aporte inicial opcional</Text>
             <TextInput
               value={inicialRaw}
               onChangeText={(val) => {
-                setInicialRaw(val);
+                setInicialRaw(sanitizePositiveAmountInput(val));
                 if (goalError) setGoalError(null);
               }}
               placeholder="Aporte inicial opcional (ej. 50000)"
@@ -461,18 +531,36 @@ export const SavingsScreen: React.FC = () => {
               maxLength={18}
               style={styles.input}
             />
+            <Text style={styles.fieldLabel}>Fecha límite opcional</Text>
             <TextInput
               value={fechaLimite}
               onChangeText={(val) => {
                 setFechaLimite(val);
                 if (goalError) setGoalError(null);
               }}
-              placeholder="Fecha límite opcional (YYYY-MM-DD)"
+              placeholder="DD/MM/AAAA o AAAA-MM-DD (ej. 01/06/2027)"
               placeholderTextColor={colors.textMuted}
               maxLength={16}
               style={styles.input}
               testID="goal-date-input"
             />
+            <View style={styles.pctRow}>
+              {[
+                ['En 3 meses', getRelativeLocalYmd(90)],
+                ['En 1 año', getRelativeLocalYmd(365)],
+              ].map(([label, ymd]) => (
+                <Pressable
+                  key={label}
+                  onPress={() => {
+                    setFechaLimite(ymd);
+                    if (goalError) setGoalError(null);
+                  }}
+                  style={styles.pctChip}
+                >
+                  <Text style={styles.pctText}>{label}</Text>
+                </Pressable>
+              ))}
+            </View>
             {goalError && <Text style={styles.errorText}>{goalError}</Text>}
             <View style={styles.goalActions}>
               <PrimaryButton
@@ -503,12 +591,40 @@ export const SavingsScreen: React.FC = () => {
           <View style={styles.dialog}>
             <Text style={styles.cardTitle}>Aportar a {contributeTarget?.titulo}</Text>
             <Text style={styles.subtitle}>
-              Se trasladará desde tu reserva libre o saldo disponible hacia esta meta.
+              Reserva libre disponible:{' '}
+              {formatCurrency(fundingOverview.freeReserve, profile.moneda)} · Saldo disponible:{' '}
+              {formatCurrency(fundingOverview.availableBalance, profile.moneda)}
             </Text>
+            <View style={styles.pctRow}>
+              <Pressable
+                onPress={() => {
+                  setAporteSource('auto');
+                  if (aporteError) setAporteError(null);
+                }}
+                style={[styles.pctChip, aporteSource === 'auto' && styles.pctChipActive]}
+                testID="goal-source-auto"
+              >
+                <Text style={[styles.pctText, aporteSource === 'auto' && styles.pctTextActive]}>
+                  Automático (Reserva primero)
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  setAporteSource('reserve');
+                  if (aporteError) setAporteError(null);
+                }}
+                style={[styles.pctChip, aporteSource === 'reserve' && styles.pctChipActive]}
+                testID="goal-source-reserve"
+              >
+                <Text style={[styles.pctText, aporteSource === 'reserve' && styles.pctTextActive]}>
+                  Solo Reserva libre
+                </Text>
+              </Pressable>
+            </View>
             <TextInput
               value={aporteRaw}
               onChangeText={(val) => {
-                setAporteRaw(val);
+                setAporteRaw(sanitizePositiveAmountInput(val));
                 if (aporteError) setAporteError(null);
               }}
               placeholder="Monto a aportar"
@@ -518,6 +634,13 @@ export const SavingsScreen: React.FC = () => {
               style={styles.input}
               testID="goal-contribute-input"
             />
+            {parseAmountInput(aporteRaw) > 0 && (
+              <Text style={styles.subtitle}>
+                Tomará {formatCurrency(fundingOverview.fromReserve, profile.moneda)} de tu reserva
+                libre y {formatCurrency(fundingOverview.fromAvailable, profile.moneda)} de tu saldo
+                disponible.
+              </Text>
+            )}
             {aporteError && <Text style={styles.errorText}>{aporteError}</Text>}
             <View style={styles.goalActions}>
               <PrimaryButton
@@ -548,8 +671,9 @@ export const SavingsScreen: React.FC = () => {
           <View style={styles.dialog}>
             <Text style={styles.cardTitle}>¿Eliminar meta de ahorro?</Text>
             <Text style={styles.subtitle}>
-              Se eliminará la meta "{deleteGoalTarget?.titulo}" (con{' '}
-              {formatCurrency(deleteGoalTarget?.monto_actual ?? 0, profile.moneda)} acumulados).
+              Se eliminará la meta "{deleteGoalTarget?.titulo}". Los{' '}
+              {formatCurrency(deleteGoalTarget?.monto_actual ?? 0, profile.moneda)} que tenías
+              apartados aquí regresarán a tu reserva libre y saldo disponible.
             </Text>
             <View style={styles.goalActions}>
               <PrimaryButton
@@ -754,6 +878,23 @@ const createStyles = (colors: ThemeColors) =>
       padding: spacing.md,
       color: colors.textPrimary,
       ...typography.body,
+    },
+    fieldLabel: {
+      ...typography.caption,
+      color: colors.textSecondary,
+      fontWeight: '600',
+    },
+    reserveExplainerBox: {
+      backgroundColor: colors.background,
+      borderRadius: radii.md,
+      padding: spacing.sm,
+      borderWidth: 1,
+      borderColor: colors.borderSoft,
+      gap: 4,
+    },
+    reserveExplainerLine: {
+      ...typography.micro,
+      color: colors.textSecondary,
     },
     errorText: {
       ...typography.caption,

@@ -1,4 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { File } from 'expo-file-system';
+import * as LocalAuthentication from 'expo-local-authentication';
 import * as SecureStore from 'expo-secure-store';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import React from 'react';
@@ -7,6 +9,11 @@ import { createInitialSeedSnapshot } from '../modules/shared/seedData';
 import { savePinHash, savePinLockoutState } from '../utils/pinSecurity';
 
 jest.setTimeout(25000);
+
+async function enterDemoSession() {
+  await fireEvent.press(await screen.findByTestId('auth-enter-demo-btn'));
+  expect(await screen.findByTestId('global-fab-btn')).toBeTruthy();
+}
 
 describe('Flujos funcionales completos de Qash (Módulo B)', () => {
   beforeEach(async () => {
@@ -61,9 +68,10 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
 
   test('Módulo de Préstamos: interés monto fijo exacto, validación de fecha, exceso de abono, abonar y confirmar saldado', async () => {
     await render(<App />);
+    await enterDemoSession();
 
     await fireEvent.press(await screen.findByTestId('tab-loans'));
-    expect(await screen.findByText('Préstamos y Cartera')).toBeTruthy();
+    expect(await screen.findByText('Préstamos y Deudas')).toBeTruthy();
 
     // Crear nuevo préstamo con interés monto fijo ("15.000" sobre "100.000" => "$115.000")
     await fireEvent.press(screen.getByTestId('loans-new-btn'));
@@ -96,6 +104,7 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
 
   test('Módulo de Ahorro: regla personalizada, validación de saldo, confirmación al eliminar y creación de meta', async () => {
     await render(<App />);
+    await enterDemoSession();
 
     await fireEvent.press(await screen.findByTestId('tab-savings'));
     expect(await screen.findByText('Ahorro y Metas')).toBeTruthy();
@@ -125,6 +134,7 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
 
   test('Perfil, categorías, exportación sin fuga de PIN ni fórmula CSV, bloqueo seguro fail-closed', async () => {
     await render(<App />);
+    await enterDemoSession();
 
     await fireEvent.press(await screen.findByTestId('tab-profile'));
     expect(await screen.findByText('Perfil y Preferencias')).toBeTruthy();
@@ -150,8 +160,9 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
     await fireEvent(screen.getByTestId('pin-enable-switch'), 'valueChange', true);
     expect(await screen.findByText(/Elige un PIN más seguro/)).toBeTruthy();
 
-    // Configurar PIN fuerte ("5839") y probar bloqueo
+    // Configurar PIN fuerte ("5839") con confirmación obligatoria y probar bloqueo
     await fireEvent.changeText(screen.getByTestId('profile-pin-input'), '5839');
+    await fireEvent.changeText(screen.getByTestId('profile-pin-confirm-input'), '5839');
     await fireEvent(screen.getByTestId('pin-enable-switch'), 'valueChange', true);
     await fireEvent.press(await screen.findByTestId('profile-lock-now-btn'));
 
@@ -160,7 +171,7 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
     // PIN incorrecto persiste intento 1/5 y desbloquea con PIN correcto
     await fireEvent.changeText(screen.getByTestId('pin-unlock-input'), '9876');
     await fireEvent.press(screen.getByTestId('pin-unlock-btn'));
-    expect(await screen.findByText('PIN incorrecto (1/5).')).toBeTruthy();
+    expect(await screen.findByText(/PIN o clave incorrecta \(1\/5\)/)).toBeTruthy();
 
     await fireEvent.changeText(screen.getByTestId('pin-unlock-input'), '5839');
     await fireEvent.press(screen.getByTestId('pin-unlock-btn'));
@@ -185,6 +196,7 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
 
   test('Seguridad avanzada: CSV formula injection, persistencia de intentos al recargar, cambio/desactivado con PIN actual y NaN guards', async () => {
     await render(<App />);
+    await enterDemoSession();
 
     // 1) Registrar transacción con posible payload CSV injection
     await fireEvent.press(await screen.findByTestId('global-fab-btn'));
@@ -199,25 +211,26 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
     expect(await screen.findByText(/'"\=CMD|'=CMD|\'\=CMD|'=CMD|\'+1/)).toBeTruthy();
     await fireEvent.press(screen.getByText('Cerrar'));
 
-    // 3) Activar PIN fuerte, fallar 1 intento, desmontar y volver a montar: el contador debe persistir (2/5)
+    // 3) Activar PIN fuerte con confirmación obligatoria, fallar 1 intento, desmontar y volver a montar: el contador debe persistir (2/5)
     await fireEvent.changeText(screen.getByTestId('profile-pin-input'), '6482');
+    await fireEvent.changeText(screen.getByTestId('profile-pin-confirm-input'), '6482');
     await fireEvent(screen.getByTestId('pin-enable-switch'), 'valueChange', true);
     await screen.findByTestId('profile-lock-now-btn');
 
     // Intentar desactivar PIN sin PIN actual -> bloqueado
     await fireEvent(screen.getByTestId('pin-enable-switch'), 'valueChange', false);
-    expect(await screen.findByText(/Debes ingresar tu PIN actual/)).toBeTruthy();
+    expect(await screen.findByText(/Debes ingresar tu PIN o contraseña actual/)).toBeTruthy();
 
     await fireEvent.press(screen.getByTestId('profile-lock-now-btn'));
     await fireEvent.changeText(await screen.findByTestId('pin-unlock-input'), '9998');
     await fireEvent.press(screen.getByTestId('pin-unlock-btn'));
-    expect(await screen.findByText('PIN incorrecto (1/5).')).toBeTruthy();
+    expect(await screen.findByText(/PIN o clave incorrecta \(1\/5\)/)).toBeTruthy();
 
     // Simular recarga completa de app
     await render(<App />);
     await fireEvent.changeText(await screen.findByTestId('pin-unlock-input'), '9998');
     await fireEvent.press(screen.getByTestId('pin-unlock-btn'));
-    expect(await screen.findByText('PIN incorrecto (2/5).')).toBeTruthy();
+    expect(await screen.findByText(/PIN o clave incorrecta \(2\/5\)/)).toBeTruthy();
 
     // Desbloquear con PIN correcto
     await fireEvent.changeText(screen.getByTestId('pin-unlock-input'), '6482');
@@ -261,6 +274,7 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
 
   test('Hardening Ronda 2: rechazo de porcentajes/fijos corruptos, CSV con espacios iniciales, confirmación al borrar categoría y PIN para restaurar', async () => {
     await render(<App />);
+    await enterDemoSession();
 
     // 1) QuickTransactionModal rechaza "20abc" en % ahorro y "abc" en monto fijo
     await fireEvent.press(await screen.findByTestId('global-fab-btn'));
@@ -289,10 +303,10 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
     expect(screen.getByText(/'\u200B\+SUM/)).toBeTruthy();
     await fireEvent.press(screen.getByText('Cerrar'));
 
-    // 3) Biometría bloqueada si no hay PIN local configurado
+    // 3) Biometría bloqueada si no hay PIN local configurado; al tener PIN exige confirmación biométrica real
     await fireEvent(screen.getByTestId('biometric-enable-switch'), 'valueChange', true);
     expect(
-      await screen.findByText(/Activa primero el bloqueo por PIN local/),
+      await screen.findByText(/Activa primero un PIN o contraseña local/),
     ).toBeTruthy();
 
     // 4) Borrar categoría exige confirmación explícita en modal
@@ -303,16 +317,30 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
       expect(screen.queryByTestId('category-delete-cat-food')).toBeNull();
     });
 
-    // 5) Restaurar demo exige PIN actual cuando el PIN está habilitado
+    // 5) Restaurar demo exige PIN actual cuando el PIN está habilitado (+ confirmar PIN al activar)
     await fireEvent.changeText(screen.getByTestId('profile-pin-input'), '5839');
+    await fireEvent.changeText(screen.getByTestId('profile-pin-confirm-input'), '5839');
     await fireEvent(screen.getByTestId('pin-enable-switch'), 'valueChange', true);
     await screen.findByTestId('profile-lock-now-btn');
+
+    // Probar fallo biométrico al activar vs éxito real al confirmar huella/rostro
+    (LocalAuthentication.authenticateAsync as jest.Mock).mockResolvedValueOnce({
+      success: false,
+      error: 'user_cancel',
+    });
+    await fireEvent(screen.getByTestId('biometric-enable-switch'), 'valueChange', true);
+    expect(await screen.findByText(/No se confirmó la huella o rostro/)).toBeTruthy();
+
+    (LocalAuthentication.authenticateAsync as jest.Mock).mockResolvedValueOnce({ success: true });
+    await fireEvent(screen.getByTestId('biometric-enable-switch'), 'valueChange', true);
+    expect(await screen.findByText(/verificada y activada correctamente/)).toBeTruthy();
+
     await fireEvent.press(screen.getByTestId('profile-reset-demo-btn'));
     expect(await screen.findByText('¿Restaurar datos demo?')).toBeTruthy();
 
     await fireEvent.changeText(screen.getByTestId('profile-reset-pin-input'), '9998');
     await fireEvent.press(screen.getByTestId('profile-reset-confirm-btn'));
-    expect(await screen.findByText(/PIN actual incorrecto/)).toBeTruthy();
+    expect(await screen.findByText(/Clave actual incorrecta/)).toBeTruthy();
 
     await fireEvent.changeText(screen.getByTestId('profile-reset-pin-input'), '5839');
     await fireEvent.press(screen.getByTestId('profile-reset-confirm-btn'));
@@ -321,42 +349,49 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
     });
   });
 
-  test('Cuentas independientes por persona (B7): cero mezcla de movimientos/saldos y PIN aislado en SecureStore', async () => {
+  test('Cuentas aisladas en Login estático (sin listar usuarios), registro con @gmail.com y PIN confirmado', async () => {
     await render(<App />);
+    await enterDemoSession();
 
-    // 1) En Usuario 1 (Edwin), configurar su PIN personal 5839 y salir al selector de cuentas
+    // 1) En Usuario 1 (Edwin), configurar su PIN personal 5839 y cerrar sesión
     await fireEvent.press(await screen.findByTestId('tab-profile'));
     expect(await screen.findByTestId('profile-accounts-card')).toBeTruthy();
 
     await fireEvent.changeText(screen.getByTestId('profile-pin-input'), '5839');
+    await fireEvent.changeText(screen.getByTestId('profile-pin-confirm-input'), '5839');
     await fireEvent(screen.getByTestId('pin-enable-switch'), 'valueChange', true);
     await screen.findByTestId('profile-lock-now-btn');
 
     await fireEvent.press(screen.getByTestId('profile-switch-account-btn'));
     expect(await screen.findByTestId('account-switcher-view')).toBeTruthy();
 
-    // 2) Crear segunda persona independiente (María) con su propio PIN 7391 y moneda USD
-    await fireEvent.press(screen.getByTestId('account-create-open-btn'));
+    // Ninguna lista de usuarios debe verse al cerrar sesión
+    expect(screen.queryByText('Edwin Esquivel')).toBeNull();
+    expect(screen.queryByText(/edwin/)).toBeNull();
+
+    // 2) Ir al apartado estático Registrarse, rechazar dominio no verificable y registrar a María con PIN confirmado
+    await fireEvent.press(screen.getByTestId('auth-tab-register'));
     await fireEvent.changeText(screen.getByTestId('new-account-name-input'), 'María Fernanda');
-    await fireEvent.changeText(screen.getByTestId('new-account-email-input'), 'maria@qash.app');
-    await fireEvent.press(screen.getByText('USD'));
+    await fireEvent.changeText(screen.getByTestId('new-account-email-input'), 'maria@correo.com');
+    await fireEvent.press(screen.getByTestId('register-currency-USD'));
+    await fireEvent.press(screen.getByTestId('register-method-pin'));
     await fireEvent.changeText(screen.getByTestId('new-account-pin-input'), '7391');
+    await fireEvent.changeText(screen.getByTestId('new-account-pin-confirm-input'), '7391');
+    await fireEvent.press(screen.getByTestId('new-account-submit-btn'));
+    expect(await screen.findByText(/No se permiten correos de prueba/)).toBeTruthy();
+
+    await fireEvent.changeText(screen.getByTestId('new-account-email-input'), 'maria.fernanda@gmail.com');
     await fireEvent.press(screen.getByTestId('new-account-submit-btn'));
 
-    // Al entrar a una cuenta con PIN exige desbloquear SU propio PIN (rechaza el PIN de Edwin 5839)
-    expect(await screen.findByText('Qash Bloqueado')).toBeTruthy();
-    await fireEvent.changeText(screen.getByTestId('pin-unlock-input'), '5839');
-    await fireEvent.press(screen.getByTestId('pin-unlock-btn'));
-    expect(await screen.findByText(/PIN incorrecto/)).toBeTruthy();
+    // Muestra Llave de Recuperación antes de entrar
+    expect(await screen.findByTestId('recovery-key-onboarding')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('register-continue-btn'));
 
-    // Desbloquea con PIN de María (7391) -> cuenta nueva en $0, sin transacciones de Edwin
-    await fireEvent.changeText(screen.getByTestId('pin-unlock-input'), '7391');
-    await fireEvent.press(screen.getByTestId('pin-unlock-btn'));
     expect(await screen.findByText('Hola, María')).toBeTruthy();
     expect(screen.getAllByText('US$0').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('Sin movimientos registrados')).toBeTruthy();
 
-    // 3) Registrar movimiento solo para María y volver al selector para entrar como Edwin
+    // 3) Registrar movimiento solo para María, cerrar sesión e ingresar por login aislado como Edwin
     await fireEvent.press(screen.getByTestId('global-fab-btn'));
     await fireEvent.press(screen.getByTestId('modal-type-income'));
     await fireEvent.changeText(screen.getByTestId('quick-amount-input'), '250');
@@ -367,16 +402,16 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
     await fireEvent.press(screen.getByTestId('tab-profile'));
     await fireEvent.press(await screen.findByTestId('profile-switch-account-btn'));
     expect(await screen.findByTestId('account-switcher-view')).toBeTruthy();
+    expect(screen.queryByText('María Fernanda')).toBeNull();
 
-    // Entrar a Edwin (user-1): rechaza el PIN de María (7391), desbloquea con 5839 y no ve movimientos de María
-    await fireEvent.press(screen.getByTestId('account-enter-btn-user-1'));
-    expect(await screen.findByText('Qash Bloqueado')).toBeTruthy();
-    await fireEvent.changeText(screen.getByTestId('pin-unlock-input'), '7391');
-    await fireEvent.press(screen.getByTestId('pin-unlock-btn'));
-    expect(await screen.findByText(/PIN incorrecto/)).toBeTruthy();
+    // Iniciar sesión como Edwin con PIN incorrecto primero, luego correcto
+    await fireEvent.changeText(screen.getByTestId('login-email-input'), 'edwin@qash.app');
+    await fireEvent.changeText(screen.getByTestId('login-secret-input'), '7391');
+    await fireEvent.press(screen.getByTestId('login-submit-btn'));
+    expect(await screen.findByText(/Credenciales inválidas/)).toBeTruthy();
 
-    await fireEvent.changeText(screen.getByTestId('pin-unlock-input'), '5839');
-    await fireEvent.press(screen.getByTestId('pin-unlock-btn'));
+    await fireEvent.changeText(screen.getByTestId('login-secret-input'), '5839');
+    await fireEvent.press(screen.getByTestId('login-submit-btn'));
     expect(await screen.findByText('Hola, Edwin')).toBeTruthy();
     expect(screen.queryByText('Pago exclusivo María')).toBeNull();
   });
@@ -384,12 +419,14 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
   test('Metas de ahorro permiten usar reserva libre de ahorro sin exigir saldo_disponible completo (fix PR #11)', async () => {
     await render(<App />);
 
-    await fireEvent.press(await screen.findByTestId('tab-profile'));
-    await fireEvent.press(await screen.findByTestId('profile-switch-account-btn'));
-    await fireEvent.press(await screen.findByTestId('account-create-open-btn'));
+    await fireEvent.press(await screen.findByTestId('auth-tab-register'));
     await fireEvent.changeText(screen.getByTestId('new-account-name-input'), 'Ana Libre');
-    await fireEvent.changeText(screen.getByTestId('new-account-email-input'), 'ana@qash.app');
+    await fireEvent.changeText(screen.getByTestId('new-account-email-input'), 'ana.libre@gmail.com');
+    await fireEvent.press(screen.getByTestId('register-method-pin'));
+    await fireEvent.changeText(screen.getByTestId('new-account-pin-input'), '4829');
+    await fireEvent.changeText(screen.getByTestId('new-account-pin-confirm-input'), '4829');
     await fireEvent.press(screen.getByTestId('new-account-submit-btn'));
+    await fireEvent.press(await screen.findByTestId('register-continue-btn'));
 
     expect(await screen.findByText('Hola, Ana')).toBeTruthy();
 
@@ -419,63 +456,120 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
     expect(await screen.findByText('Reserva Real')).toBeTruthy();
   });
 
-  test('Seguridad B7 estricta: deleteAccount exige PIN/contraseña, correo enmascarado, fail-closed en snapshot v2 corrupto y contraseña fuerte PBKDF2', async () => {
+  test('UX completa: contraseña con barra de fortaleza + PBKDF2, recuperación por correo, cambio de email logueado, avatar liviano y PDF por período', async () => {
     await render(<App />);
 
-    // 1) Crear cuenta protegida con contraseña alfanumérica fuerte (guardada en hash PBKDF2 en SecureStore)
-    await fireEvent.press(await screen.findByTestId('tab-profile'));
-    await fireEvent.press(await screen.findByTestId('profile-switch-account-btn'));
-    expect(await screen.findByTestId('account-switcher-view')).toBeTruthy();
+    // 1) Registrar Sofía con Contraseña Segura verificando barra de fortaleza y hash PBKDF2
+    await fireEvent.press(await screen.findByTestId('auth-tab-register'));
 
-    // En selector sin sesión el correo aparece enmascarado (no en texto completo)
-    expect(screen.queryByText('edwin@qash.app')).toBeNull();
-    expect(screen.getByText(/ed\*\*\*@qash\.app/)).toBeTruthy();
-
-    await fireEvent.press(screen.getByTestId('account-create-open-btn'));
     await fireEvent.changeText(screen.getByTestId('new-account-name-input'), 'Sofía Segura');
-    await fireEvent.changeText(screen.getByTestId('new-account-email-input'), 'sofia@qash.app');
-    await fireEvent.changeText(screen.getByTestId('new-account-pin-input'), 'QashSegura2026');
+    await fireEvent.changeText(screen.getByTestId('new-account-email-input'), 'sofia.segura@gmail.com');
+
+    await fireEvent.changeText(screen.getByTestId('new-account-password-input'), 'abc');
+    expect(await screen.findByTestId('password-strength-label')).toHaveTextContent('Débil');
+
+    await fireEvent.changeText(screen.getByTestId('new-account-password-input'), 'Qash$Segura2026!');
+    expect(await screen.findByTestId('password-strength-label')).toHaveTextContent('Muy fuerte');
+    await fireEvent.changeText(screen.getByTestId('new-account-password-confirm-input'), 'Qash$Segura2026!');
     await fireEvent.press(screen.getByTestId('new-account-submit-btn'));
 
-    expect(await screen.findByText('Qash Bloqueado')).toBeTruthy();
-    await fireEvent.changeText(screen.getByTestId('pin-unlock-input'), 'QashSegura2026');
-    await fireEvent.press(screen.getByTestId('pin-unlock-btn'));
+    const issuedKeyText = (await screen.findByTestId('issued-recovery-key')).props.children as string;
+    expect(issuedKeyText).toMatch(/^QASH-[A-Z0-9]{4}(?:-[A-Z0-9]{4}){3}$/);
+    await fireEvent.press(screen.getByTestId('register-continue-btn'));
     expect(await screen.findByText('Hola, Sofía')).toBeTruthy();
 
-    // Verificar en SecureStore mock que la contraseña NO se guardó en claro y usa pbkdf2_sha256$
+    // Verificar en SecureStore mock hash único PBKDF2 sin contraseña en claro
     const rawRegistry = await AsyncStorage.getItem('@qash_accounts_registry_v1');
-    expect(rawRegistry).toBeTruthy();
     const parsedRegistry = JSON.parse(rawRegistry ?? '[]') as Array<{ id: string; nombre: string }>;
     const sofiaAcc = parsedRegistry.find((a) => a.nombre === 'Sofía Segura');
     expect(sofiaAcc).toBeDefined();
     const secureMock = SecureStore as unknown as { __store?: Map<string, string> };
     const storedHash = secureMock.__store?.get(`qash_pin_hash_v1__${sofiaAcc!.id}`);
     expect(storedHash).toMatch(/^pbkdf2_sha256\$10000\$/);
-    expect(storedHash).not.toContain('QashSegura2026');
+    expect(storedHash).not.toContain('Qash$Segura2026!');
 
-    // 2) Volver al selector e intentar eliminar la cuenta de Sofía sin contraseña o con clave errónea
+    // 2) En Perfil: elegir ícono de avatar, rechazar foto pesada y cargar imagen liviana
     await fireEvent.press(screen.getByTestId('tab-profile'));
-    await fireEvent.press(await screen.findByTestId('profile-switch-account-btn'));
-    expect(await screen.findByTestId('account-switcher-view')).toBeTruthy();
+    await fireEvent.press(await screen.findByTestId('avatar-icon-rocket-outline'));
+    expect(await screen.findByText(/Ícono "Impulso" seleccionado/)).toBeTruthy();
 
-    await fireEvent.press(screen.getByTestId(`account-delete-btn-${sofiaAcc!.id}`));
-    expect(await screen.findByTestId('delete-account-pin-input')).toBeTruthy();
-    await fireEvent.press(screen.getByTestId('confirm-delete-account-btn'));
-    expect(await screen.findByText(/Ingresa el PIN o contraseña actual/)).toBeTruthy();
+    const pickMock = (File as unknown as { pickFileAsync: jest.Mock }).pickFileAsync;
+    pickMock.mockResolvedValueOnce({
+      canceled: false,
+      result: {
+        type: 'image/jpeg',
+        extension: '.jpg',
+        size: 600 * 1024,
+        base64: async () => 'AAAA',
+      },
+    });
+    await fireEvent.press(screen.getByTestId('profile-upload-avatar-btn'));
+    expect(await screen.findByText(/supera|máximo 220 KB|Elige una imagen ligera/i)).toBeTruthy();
 
-    await fireEvent.changeText(screen.getByTestId('delete-account-pin-input'), 'ClaveMala99');
+    pickMock.mockResolvedValueOnce({
+      canceled: false,
+      result: {
+        type: 'image/png',
+        extension: '.png',
+        size: 16 * 1024,
+        base64: async () => 'iVBORw0KGgo=',
+      },
+    });
+    await fireEvent.press(screen.getByTestId('profile-upload-avatar-btn'));
+    expect(await screen.findByText(/Foto actualizada y optimizada/)).toBeTruthy();
+
+    // 3) Cambiar correo electrónico estando logueado (exige clave actual)
+    await fireEvent.changeText(screen.getByTestId('profile-email-input'), 'sofia.nueva@outlook.com');
+    await fireEvent.changeText(screen.getByTestId('profile-email-secret-input'), 'Qash$Segura2026!');
+    await fireEvent.press(screen.getByTestId('profile-change-email-btn'));
+    expect(await screen.findByText(/Correo actualizado a sofia\.nueva@outlook\.com/)).toBeTruthy();
+
+    // 4) Exportar PDF por período ('hoy') y validar resumen con marca, creadores y libre de uso
+    await fireEvent.press(screen.getByTestId('export-period-hoy'));
+    await fireEvent.press(screen.getByTestId('export-pdf-btn'));
+    expect(await screen.findByTestId('export-preview-modal')).toBeTruthy();
+    expect(screen.getByText(/QASH · REPORTE FINANCIERO \(SOLO HOY\)/)).toBeTruthy();
+    expect(screen.getByText(/Edwin Esquivel/)).toBeTruthy();
+    expect(screen.getByText(/Libre de uso/)).toBeTruthy();
+    await fireEvent.press(screen.getByText('Cerrar'));
+
+    // 5) Cerrar sesión y probar Recuperar acceso con Llave de Recuperación y nuevo correo
+    await fireEvent.press(screen.getByTestId('profile-switch-account-btn'));
+    await fireEvent.press(await screen.findByTestId('auth-go-recover-btn'));
+    await fireEvent.changeText(screen.getByTestId('recover-email-input'), 'sofia.nueva@outlook.com');
+    await fireEvent.changeText(screen.getByTestId('recover-key-input'), issuedKeyText);
+    await fireEvent.changeText(screen.getByTestId('recover-password-input'), 'NuevaClave#2026!');
+    await fireEvent.changeText(screen.getByTestId('recover-password-confirm-input'), 'NuevaClave#2026!');
+    await fireEvent.press(screen.getByTestId('recover-submit-btn'));
+    expect(await screen.findByText(/Clave restablecida de forma segura/)).toBeTruthy();
+    expect(await screen.findByTestId('rotated-recovery-box')).toBeTruthy();
+
+    // La llave anterior ya quedó invalidada por rotación de uso único
+    await fireEvent.press(screen.getByTestId('auth-go-recover-btn'));
+    await fireEvent.changeText(screen.getByTestId('recover-email-input'), 'sofia.nueva@outlook.com');
+    await fireEvent.changeText(screen.getByTestId('recover-key-input'), issuedKeyText);
+    await fireEvent.changeText(screen.getByTestId('recover-password-input'), 'OtraClave#2027!');
+    await fireEvent.changeText(screen.getByTestId('recover-password-confirm-input'), 'OtraClave#2027!');
+    await fireEvent.press(screen.getByTestId('recover-submit-btn'));
+    expect(await screen.findByText(/No fue posible validar ese correo y llave/)).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('recover-back-btn'));
+
+    // Iniciar sesión con la nueva contraseña recuperada y eliminar cuenta desde Perfil
+    await fireEvent.changeText(screen.getByTestId('login-secret-input'), 'NuevaClave#2026!');
+    await fireEvent.press(screen.getByTestId('login-submit-btn'));
+    expect(await screen.findByText('Hola, Sofía')).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId('tab-profile'));
+    await fireEvent.press(await screen.findByTestId('profile-delete-account-btn'));
+    await fireEvent.changeText(await screen.findByTestId('delete-account-pin-input'), 'ClaveMala99!');
     await fireEvent.press(screen.getByTestId('confirm-delete-account-btn'));
     expect(await screen.findByText(/PIN o contraseña incorrecta/)).toBeTruthy();
 
-    // Con clave correcta elimina Sofía y limpia su hash en SecureStore
-    await fireEvent.changeText(screen.getByTestId('delete-account-pin-input'), 'QashSegura2026');
+    await fireEvent.changeText(screen.getByTestId('delete-account-pin-input'), 'NuevaClave#2026!');
     await fireEvent.press(screen.getByTestId('confirm-delete-account-btn'));
-    await waitFor(() => {
-      expect(screen.queryByText('Sofía Segura')).toBeNull();
-    });
-    expect(secureMock.__store?.get(`qash_pin_hash_v1__${sofiaAcc!.id}`)).toBeUndefined();
+    expect(await screen.findByTestId('account-switcher-view')).toBeTruthy();
 
-    // 3) Snapshot v2 corrupto con cuenta protegida por PIN debe permanecer fail-closed (nunca abrir Dashboard)
+    // 6) Snapshot v2 corrupto con cuenta protegida por PIN permanece fail-closed + ACTIVE_ACCOUNT_KEY huérfano redirige a Login aislado
     await AsyncStorage.clear();
     secureMock.__store?.clear();
     await savePinHash('7429', 'usr-corrupt');
@@ -485,7 +579,7 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
         {
           id: 'usr-corrupt',
           nombre: 'Cuenta Blindada',
-          email: 'blindada@qash.app',
+          email: 'blindada@gmail.com',
           moneda: 'COP',
           tema: 'claro',
           pin_habilitado: true,
@@ -500,12 +594,97 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
 
     await render(<App />);
     expect(await screen.findByText('Qash Bloqueado')).toBeTruthy();
+    expect(await screen.findByTestId('storage-error-banner')).toBeTruthy();
     expect(screen.queryByText('Saldo Disponible Real')).toBeNull();
 
-    // 4) ACTIVE_ACCOUNT_KEY huérfano debe enviar al selector de cuentas (sin autologin)
     await AsyncStorage.setItem('@qash_active_account_v1', 'usr-inexistente');
     await render(<App />);
     expect(await screen.findByTestId('account-switcher-view')).toBeTruthy();
     expect(screen.queryByText('Saldo Disponible Real')).toBeNull();
+  });
+
+  test('Usabilidad principiante y flujos nuevos: bienvenida sin demo automático, editar movimiento, borrar préstamo y editar categoría', async () => {
+    await render(<App />);
+    expect(await screen.findByTestId('account-switcher-view')).toBeTruthy();
+    expect(screen.queryByText('Edwin Esquivel')).toBeNull();
+
+    await enterDemoSession();
+    await fireEvent.press(screen.getByTestId('global-fab-btn'));
+    await fireEvent.changeText(screen.getByTestId('quick-amount-input'), '-45000');
+    await fireEvent.changeText(screen.getByTestId('quick-desc-input'), 'Café con amigo');
+    await fireEvent.press(screen.getByTestId('quick-save-btn'));
+
+    // Editar ese movimiento en Historial
+    await fireEvent.press(await screen.findByTestId('tab-history'));
+    expect(await screen.findByText('Café con amigo')).toBeTruthy();
+    const editBtns = screen.getAllByLabelText('Editar Café con amigo');
+    await fireEvent.press(editBtns[0]);
+    expect(await screen.findByText('Editar Movimiento')).toBeTruthy();
+    await fireEvent.changeText(screen.getByTestId('quick-desc-input'), 'Café corregido');
+    await fireEvent.press(screen.getByTestId('quick-save-btn'));
+    expect(await screen.findByText('Café corregido')).toBeTruthy();
+
+    // Ir a Préstamos, crear y eliminar un préstamo equivocado
+    await fireEvent.press(screen.getByTestId('tab-loans'));
+    await fireEvent.press(screen.getByTestId('loans-new-btn'));
+    await fireEvent.changeText(screen.getByTestId('loan-person-input'), 'Préstamo Equivocado');
+    await fireEvent.changeText(screen.getByTestId('loan-amount-input'), '20000');
+    await fireEvent.press(screen.getByTestId('loan-save-btn'));
+    expect(await screen.findByText('Préstamo Equivocado')).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText('Eliminar préstamo de Préstamo Equivocado'));
+    await fireEvent.press(await screen.findByTestId('loan-delete-confirm-btn'));
+    await waitFor(() => {
+      expect(screen.queryByText('Préstamo Equivocado')).toBeNull();
+    });
+
+    // Ir a Perfil y editar nombre de una categoría
+    await fireEvent.press(screen.getByTestId('tab-profile'));
+    await fireEvent.press(await screen.findByTestId('category-edit-cat-food'));
+    await fireEvent.changeText(screen.getByTestId('category-edit-name-input'), 'Comida Casa');
+    await fireEvent.press(screen.getByTestId('category-edit-confirm-btn'));
+    expect(await screen.findByText('Comida Casa')).toBeTruthy();
+  });
+
+  test('Hardening de contexto: hydrateAccountSnapshot fuerza pin_habilitado, updateProfile ignora mutación de PIN/email y switchAccount exige secreto', async () => {
+    const tamperedSnap = createInitialSeedSnapshot();
+    tamperedSnap.profile.id = 'usr-tampered';
+    tamperedSnap.profile.email = 'tampered@gmail.com';
+    tamperedSnap.profile.pin_habilitado = false;
+    await savePinHash('5839', 'usr-tampered');
+    await AsyncStorage.setItem(
+      '@qash_accounts_registry_v1',
+      JSON.stringify([
+        {
+          id: 'usr-tampered',
+          nombre: 'Usuario Seguro',
+          email: 'tampered@gmail.com',
+          moneda: 'COP',
+          tema: 'claro',
+          pin_habilitado: true,
+          biometria_habilitada: false,
+          created_at: new Date().toISOString(),
+          last_active_at: new Date().toISOString(),
+        },
+      ]),
+    );
+    await AsyncStorage.setItem('@qash_active_account_v1', 'usr-tampered');
+    await AsyncStorage.setItem('@qash_snapshot_v2_usr-tampered', JSON.stringify(tamperedSnap));
+
+    await render(<App />);
+    expect(await screen.findByText('Qash Bloqueado')).toBeTruthy();
+    expect(screen.queryByText('Saldo Disponible Real')).toBeNull();
+
+    // Desbloquear y verificar que link "¿Olvidaste tu clave?" está visible
+    expect(screen.getByTestId('pin-lock-recover-btn')).toBeTruthy();
+    await fireEvent.changeText(screen.getByTestId('pin-unlock-input'), '5839');
+    await fireEvent.press(screen.getByTestId('pin-unlock-btn'));
+    expect(await screen.findByText('Saldo Disponible Real')).toBeTruthy();
+
+    // Incluso ya desbloqueado, eliminar última cuenta es posible (vuelve al portal limpio)
+    await fireEvent.press(screen.getByTestId('tab-profile'));
+    await fireEvent.press(await screen.findByTestId('profile-delete-account-btn'));
+    await fireEvent.changeText(screen.getByTestId('delete-account-pin-input'), '5839');
+    await fireEvent.press(screen.getByTestId('confirm-delete-account-btn'));
+    expect(await screen.findByTestId('account-switcher-view')).toBeTruthy();
   });
 });

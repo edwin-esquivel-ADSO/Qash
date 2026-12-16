@@ -14,26 +14,30 @@ import { PrimaryButton } from '../../components/PrimaryButton';
 import { useQash } from '../../context/QashProvider';
 import { radii, spacing, typography, type ThemeColors } from '../../styles/theme';
 import { useAppTheme } from '../../styles/useAppTheme';
-import type { SavingsRuleMode, TransactionType } from '../../types/models';
+import type { SavingsRuleMode, Transaction, TransactionType } from '../../types/models';
 import {
   formatCurrency,
   formatShortDate,
+  getRelativeLocalYmd,
   parseAmountInput,
   parseStrictDateInput,
+  sanitizePositiveAmountInput,
 } from '../../utils/formatters';
 
 interface QuickTransactionModalProps {
   visible: boolean;
   initialType?: TransactionType;
+  editingTransaction?: Transaction | null;
   onClose: () => void;
 }
 
 export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
   visible,
   initialType = 'gasto',
+  editingTransaction = null,
   onClose,
 }) => {
-  const { categories, profile, addTransaction } = useQash();
+  const { categories, profile, summary, addTransaction, updateTransaction } = useQash();
   const { colors } = useAppTheme();
   const insets = useSafeAreaInsets();
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -64,23 +68,44 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
 
   useEffect(() => {
     if (visible) {
-      setTipo(initialType);
-      setMontoRaw('');
-      setDescripcion('');
-      setUbicacion('');
-      setFechaIso(new Date().toISOString());
-      setEditingDate(false);
-      setSavingsMode(profile.modo_ahorro_default ?? 'porcentaje');
-      setSavingsPercentRaw(String(profile.porcentaje_ahorro_default));
-      setSavingsFixedRaw(
-        profile.monto_ahorro_default && profile.monto_ahorro_default > 0
-          ? String(profile.monto_ahorro_default)
-          : '',
-      );
-      setErrorMsg(null);
+      if (editingTransaction) {
+        setTipo(editingTransaction.tipo);
+        setMontoRaw(String(editingTransaction.monto));
+        setDescripcion(editingTransaction.descripcion);
+        setUbicacion(editingTransaction.ubicacion ?? '');
+        setCategoriaId(editingTransaction.categoria_id);
+        setFechaIso(editingTransaction.fecha_registro);
+        setEditingDate(false);
+        const existingSavings = editingTransaction.ahorro_asignado ?? 0;
+        if (existingSavings > 0) {
+          setSavingsMode('fijo');
+          setSavingsFixedRaw(String(existingSavings));
+        } else {
+          setSavingsMode('porcentaje');
+          setSavingsPercentRaw('0');
+          setSavingsFixedRaw('');
+        }
+        setErrorMsg(null);
+      } else {
+        setTipo(initialType);
+        setMontoRaw('');
+        setDescripcion('');
+        setUbicacion('');
+        setFechaIso(new Date().toISOString());
+        setEditingDate(false);
+        setSavingsMode(profile.modo_ahorro_default ?? 'porcentaje');
+        setSavingsPercentRaw(String(profile.porcentaje_ahorro_default));
+        setSavingsFixedRaw(
+          profile.monto_ahorro_default && profile.monto_ahorro_default > 0
+            ? String(profile.monto_ahorro_default)
+            : '',
+        );
+        setErrorMsg(null);
+      }
     }
   }, [
     visible,
+    editingTransaction,
     initialType,
     profile.porcentaje_ahorro_default,
     profile.modo_ahorro_default,
@@ -128,7 +153,7 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
 
     const validDateIso = parseStrictDateInput(fechaIso);
     if (!validDateIso) {
-      setErrorMsg('Fecha inválida. Usa formato YYYY-MM-DD o ISO válido (ej. 2026-12-04T14:30).');
+      setErrorMsg('Fecha inválida. Escribe DD/MM/AAAA (ej. 15/12/2026) o usa los accesos rápidos.');
       return;
     }
 
@@ -155,7 +180,7 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
     }
 
     try {
-      addTransaction({
+      const payload = {
         categoria_id: categoriaId,
         monto: parsedAmount,
         tipo,
@@ -163,9 +188,14 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
           descripcion.trim() || (tipo === 'gasto' ? 'Gasto rápido' : 'Ingreso registrado'),
         ubicacion: ubicacion.trim() || undefined,
         fecha_registro: validDateIso,
-        origen: 'manual',
+        origen: editingTransaction?.origen ?? ('manual' as const),
         ahorro_asignado: tipo === 'ingreso' ? savingsAmount : undefined,
-      });
+      };
+      if (editingTransaction) {
+        updateTransaction(editingTransaction.id, payload);
+      } else {
+        addTransaction(payload);
+      }
       onClose();
     } catch (error) {
       setErrorMsg(
@@ -173,6 +203,12 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
       );
     }
   };
+
+  const baselineAvailableForExpense =
+    editingTransaction && editingTransaction.tipo === 'gasto'
+      ? summary.saldo_disponible + editingTransaction.monto
+      : summary.saldo_disponible;
+  const showsOverdraftWarning = tipo === 'gasto' && parsedAmount > baselineAvailableForExpense;
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
@@ -184,7 +220,9 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
           ]}
         >
           <View style={styles.sheetHeader}>
-            <Text style={styles.sheetTitle}>Registro Rápido</Text>
+            <Text style={styles.sheetTitle}>
+              {editingTransaction ? 'Editar Movimiento' : 'Registro Rápido'}
+            </Text>
             <Pressable onPress={onClose} accessibilityLabel="Cerrar modal">
               <Ionicons name="close" size={24} color={colors.textSecondary} />
             </Pressable>
@@ -216,7 +254,7 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
             <TextInput
               value={montoRaw}
               onChangeText={(val) => {
-                setMontoRaw(val);
+                setMontoRaw(sanitizePositiveAmountInput(val));
                 if (errorMsg) setErrorMsg(null);
               }}
               placeholder="Ej. 25000"
@@ -229,6 +267,13 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
             {parsedAmount > 0 && (
               <Text style={styles.formattedPreview}>
                 Valor: {formatCurrency(parsedAmount, profile.moneda)}
+              </Text>
+            )}
+            {showsOverdraftWarning && (
+              <Text style={styles.overdraftHint} testID="quick-overdraft-warning">
+                Aviso: este gasto supera tu saldo disponible actual (
+                {formatCurrency(baselineAvailableForExpense, profile.moneda)}). Tu saldo quedará en
+                negativo.
               </Text>
             )}
 
@@ -280,20 +325,41 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
 
             <View style={styles.dateRow}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.fieldLabel}>Fecha y hora automática</Text>
+                <Text style={styles.fieldLabel}>Fecha del movimiento</Text>
                 {editingDate ? (
-                  <TextInput
-                    value={fechaIso}
-                    onChangeText={(val) => {
-                      setFechaIso(val);
-                      if (errorMsg) setErrorMsg(null);
-                    }}
-                    placeholder="YYYY-MM-DD o YYYY-MM-DDTHH:mm:ssZ"
-                    placeholderTextColor={colors.textMuted}
-                    maxLength={32}
-                    style={styles.input}
-                    testID="quick-date-input"
-                  />
+                  <View style={{ gap: spacing.xs }}>
+                    <TextInput
+                      value={fechaIso}
+                      onChangeText={(val) => {
+                        setFechaIso(val);
+                        if (errorMsg) setErrorMsg(null);
+                      }}
+                      placeholder="DD/MM/AAAA o AAAA-MM-DD (ej. 15/12/2026)"
+                      placeholderTextColor={colors.textMuted}
+                      maxLength={32}
+                      style={styles.input}
+                      testID="quick-date-input"
+                    />
+                    <View style={styles.pctRow}>
+                      {[
+                        ['Hoy', getRelativeLocalYmd(0)],
+                        ['Ayer', getRelativeLocalYmd(-1)],
+                        ['Hace 7 días', getRelativeLocalYmd(-7)],
+                      ].map(([label, ymd]) => (
+                        <Pressable
+                          key={label}
+                          onPress={() => {
+                            const strict = parseStrictDateInput(ymd);
+                            if (strict) setFechaIso(strict);
+                            if (errorMsg) setErrorMsg(null);
+                          }}
+                          style={styles.pctChip}
+                        >
+                          <Text style={styles.pctText}>{label}</Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  </View>
                 ) : (
                   <Text style={styles.autoDateValue}>{formatShortDate(fechaIso)}</Text>
                 )}
@@ -302,7 +368,7 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
                 onPress={() => setEditingDate((prev) => !prev)}
                 testID="quick-date-toggle"
               >
-                <Text style={styles.editLink}>{editingDate ? 'Listo' : 'Editar'}</Text>
+                <Text style={styles.editLink}>{editingDate ? 'Listo' : 'Cambiar'}</Text>
               </Pressable>
             </View>
 
@@ -416,7 +482,13 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
           <View style={styles.footerBtns}>
             <PrimaryButton label="Cancelar" variant="secondary" onPress={onClose} style={{ flex: 1 }} />
             <PrimaryButton
-              label={tipo === 'gasto' ? 'Guardar Gasto' : 'Guardar Ingreso'}
+              label={
+                editingTransaction
+                  ? 'Guardar Cambios'
+                  : tipo === 'gasto'
+                    ? 'Guardar Gasto'
+                    : 'Guardar Ingreso'
+              }
               variant="primary"
               onPress={handleSave}
               style={{ flex: 1 }}
@@ -511,6 +583,14 @@ const createStyles = (colors: ThemeColors) =>
       ...typography.caption,
       color: colors.primary,
       fontWeight: '700',
+    },
+    overdraftHint: {
+      ...typography.caption,
+      color: colors.warning,
+      backgroundColor: colors.warningSoft,
+      padding: spacing.sm,
+      borderRadius: radii.sm,
+      fontWeight: '600',
     },
     catGrid: {
       flexDirection: 'row',

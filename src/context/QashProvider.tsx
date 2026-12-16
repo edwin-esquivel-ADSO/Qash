@@ -1,4 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Crypto from 'expo-crypto';
+import { Directory, Paths } from 'expo-file-system';
 import React, {
   createContext,
   useCallback,
@@ -8,6 +10,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { Platform } from 'react-native';
 import {
   applyLoanPayment,
   computeAccountingSummary,
@@ -21,18 +24,22 @@ import {
   DEFAULT_ACCOUNT_ID,
 } from '../modules/shared/seedData';
 import type {
+  AccessMethod,
   Category,
+  ExportPeriod,
   Loan,
   LoanPayment,
   LocalAccountSummary,
   PendingNotificationItem,
   QashSnapshot,
   SavingsGoal,
+  ThemeMode,
   Transaction,
   UserProfile,
 } from '../types/models';
 import type {
   ActionResult,
+  CreateAccountResult,
   CreateCategoryInput,
   CreateLoanInput,
   CreateLocalAccountInput,
@@ -41,35 +48,60 @@ import type {
   IQashContextValue,
   RegisterLoanPaymentInput,
   TransactionFilters,
+  UpdateTransactionInput,
 } from '../types/services';
+import { isValidAvatarDataUri, isValidAvatarIcon } from '../utils/avatarHelper';
 import {
   calculateLoanTotal,
   isValidEmail,
   isValidYmdDate,
   MAX_SAFE_MONETARY_AMOUNT,
+  parseStrictDateInput,
+  validateTrustedIdentityEmail,
 } from '../utils/formatters';
+import { filterSnapshotForExport, generateQashPdfReport } from '../utils/pdfExport';
 import {
   clearPinLockoutState,
   clearStoredPinHash,
+  clearStoredRecoveryKey,
+  generateRecoveryKeyCode,
   hasStoredPinHash,
+  hasStoredRecoveryKey,
   loadPinLockoutState,
+  performDummyPbkdf2Work,
   recordPinFailureAttempt,
   savePinHash,
+  saveRecoveryKeyHash,
   validateAccessSecret,
   verifyStoredPin,
+  verifyStoredRecoveryKey,
 } from '../utils/pinSecurity';
 
 const LEGACY_STORAGE_KEY = '@qash_snapshot_v1';
 const ACCOUNTS_REGISTRY_KEY = '@qash_accounts_registry_v1';
 const ACTIVE_ACCOUNT_KEY = '@qash_active_account_v1';
+const THEME_PREF_KEY = '@qash_theme_v1';
 const SIGNED_OUT_SENTINEL = '__signed_out__';
 const ACCOUNT_SNAPSHOT_PREFIX = '@qash_snapshot_v2_';
 
-function createGuestSnapshot(): QashSnapshot {
+function clearNativeExportCacheSafe(): void {
+  if (Platform.OS === 'web') return;
+  try {
+    const dir = new Directory(Paths.cache, 'qash-exports');
+    if (dir.exists) {
+      dir.delete();
+    }
+  } catch {
+    // Ignorar en entornos sin sistema de archivos o mocks de pruebas
+  }
+}
+
+function createGuestSnapshot(tema: ThemeMode = 'claro'): QashSnapshot {
   return createEmptySnapshotForAccount({
     id: 'guest',
     nombre: 'Invitado',
     email: 'sesion@qash.app',
+    tema,
   });
 }
 
@@ -89,6 +121,8 @@ function toAccountSummary(
     moneda: profile.moneda,
     tema: profile.tema ?? 'claro',
     pin_habilitado: Boolean(profile.pin_habilitado),
+    auth_method: profile.auth_method,
+    avatar_icono: profile.avatar_icono,
     biometria_habilitada: Boolean(profile.biometria_habilitada),
     created_at: existing?.created_at ?? now,
     last_active_at: now,
@@ -135,23 +169,46 @@ export function neutralizeCsvFormula(raw: string): string {
 }
 
 export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [accounts, setAccounts] = useState<LocalAccountSummary[]>(() => [
-    toAccountSummary(createInitialSeedSnapshot().profile),
-  ]);
-  const [activeAccountId, setActiveAccountId] = useState<string | null>(DEFAULT_ACCOUNT_ID);
-  const [snapshot, setSnapshot] = useState<QashSnapshot>(() => createInitialSeedSnapshot());
+  const [accounts, setAccounts] = useState<LocalAccountSummary[]>([]);
+  const [activeAccountId, setActiveAccountId] = useState<string | null>(null);
+  const [sessionUnlockedAccountId, setSessionUnlockedAccountId] = useState<string | null>(null);
+  const [snapshot, setSnapshot] = useState<QashSnapshot>(() => createGuestSnapshot());
   const [hydrated, setHydrated] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
+  const preferredThemeRef = useRef<ThemeMode>('claro');
   const accountsRef = useRef(accounts);
   accountsRef.current = accounts;
   const activeAccountIdRef = useRef(activeAccountId);
   activeAccountIdRef.current = activeAccountId;
+  const sessionUnlockedRef = useRef(sessionUnlockedAccountId);
+  sessionUnlockedRef.current = sessionUnlockedAccountId;
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingOnboardingTokensRef = useRef<Map<string, string>>(new Map());
 
   const clearStorageError = useCallback(() => {
     setStorageError(null);
+  }, []);
+
+  const markSessionLocked = useCallback(() => {
+    sessionUnlockedRef.current = null;
+    setSessionUnlockedAccountId(null);
+  }, []);
+
+  const markSessionUnlocked = useCallback((accountId: string) => {
+    sessionUnlockedRef.current = accountId;
+    setSessionUnlockedAccountId(accountId);
+  }, []);
+
+  const isMutationAuthorized = useCallback((): boolean => {
+    const targetId = activeAccountIdRef.current;
+    if (!targetId) return false;
+    const currentProfile = snapshotRef.current.profile;
+    if (currentProfile.pin_habilitado && sessionUnlockedRef.current !== currentProfile.id) {
+      return false;
+    }
+    return true;
   }, []);
 
   const enqueueStorageOp = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
@@ -164,10 +221,13 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const enterGuestState = useCallback(() => {
-    const guestEmpty = createGuestSnapshot();
+    const preservedTheme = snapshotRef.current.profile.tema ?? preferredThemeRef.current;
+    preferredThemeRef.current = preservedTheme;
+    const guestEmpty = createGuestSnapshot(preservedTheme);
     activeAccountIdRef.current = null;
     snapshotRef.current = guestEmpty;
     setActiveAccountId(null);
+    setSessionUnlockedAccountId(null);
     setSnapshot(guestEmpty);
     setStorageError(null);
   }, []);
@@ -237,9 +297,18 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const legacyPin = parsed.profile.pin_codigo;
+      const enforcedPinEnabled = Boolean(parsed.profile.pin_habilitado || preservePinEnabled);
+      const enforcedBioEnabled = Boolean(
+        enforcedPinEnabled && (parsed.profile.biometria_habilitada || preserveBioEnabled),
+      );
       const sanitized = sanitizeSnapshotForPersistence({
         ...parsed,
-        profile: { ...parsed.profile, id: accountId },
+        profile: {
+          ...parsed.profile,
+          id: accountId,
+          pin_habilitado: enforcedPinEnabled,
+          biometria_habilitada: enforcedBioEnabled,
+        },
       });
       let errorMsg: string | null = null;
 
@@ -276,6 +345,11 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let active = true;
     (async () => {
       try {
+        clearNativeExportCacheSafe();
+        const savedTheme = await AsyncStorage.getItem(THEME_PREF_KEY);
+        if (savedTheme === 'oscuro' || savedTheme === 'claro') {
+          preferredThemeRef.current = savedTheme;
+        }
         const rawRegistry = await AsyncStorage.getItem(ACCOUNTS_REGISTRY_KEY);
         if (rawRegistry) {
           const parsedRegistry: unknown = JSON.parse(rawRegistry);
@@ -319,61 +393,79 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
         }
 
-        // Migración automática desde clave única v1 (o inicialización limpia primera vez)
+        // Migración automática desde clave única v1; en primera instalación limpia inicia en portal de bienvenida sin cuenta demo expuesta.
         const rawLegacy = await AsyncStorage.getItem(LEGACY_STORAGE_KEY);
+        if (!rawLegacy) {
+          await AsyncStorage.setItem(ACTIVE_ACCOUNT_KEY, SIGNED_OUT_SENTINEL);
+          if (active) {
+            accountsRef.current = [];
+            setAccounts([]);
+            enterGuestState();
+          }
+          return;
+        }
+
         let initialSnap = createInitialSeedSnapshot();
         let initialErr: string | null = null;
 
-        if (rawLegacy) {
-          let parsed: unknown = null;
+        let parsed: unknown = null;
+        try {
+          parsed = JSON.parse(rawLegacy);
+        } catch {
+          parsed = null;
+        }
+        if (isValidSnapshot(parsed)) {
+          const legacyPin = parsed.profile.pin_codigo;
+          const targetId = parsed.profile.id || DEFAULT_ACCOUNT_ID;
+          let hasLegacyHash = false;
           try {
-            parsed = JSON.parse(rawLegacy);
+            hasLegacyHash = await hasStoredPinHash(targetId);
           } catch {
-            parsed = null;
+            hasLegacyHash = Boolean(parsed.profile.pin_habilitado);
           }
-          if (isValidSnapshot(parsed)) {
-            const legacyPin = parsed.profile.pin_codigo;
-            const targetId = parsed.profile.id || DEFAULT_ACCOUNT_ID;
-            initialSnap = sanitizeSnapshotForPersistence({
-              ...parsed,
-              profile: { ...parsed.profile, id: targetId },
-            });
-            if (initialSnap.profile.pin_habilitado) {
-              try {
-                if (legacyPin && /^\d{4,6}$/.test(legacyPin.trim())) {
-                  const alreadyHashed = await hasStoredPinHash(targetId);
-                  if (!alreadyHashed) {
-                    await savePinHash(legacyPin.trim(), targetId);
-                  }
-                }
-                const hasHash = await hasStoredPinHash(targetId);
-                if (!hasHash) {
-                  initialErr =
-                    'El bloqueo por PIN está activo, pero no se encontró la clave segura en este dispositivo. El acceso permanece bloqueado por seguridad.';
-                }
-              } catch (secError) {
-                console.error('[QashProvider] Error migrando PIN de cuenta:', secError);
-                initialErr =
-                  'El bloqueo por PIN está activo, pero no se pudo acceder al almacenamiento seguro del dispositivo.';
-              }
-            }
-          } else {
-            initialErr =
-              'Los datos locales tenían un formato inválido; se cargó una copia segura.';
+          initialSnap = sanitizeSnapshotForPersistence({
+            ...parsed,
+            profile: {
+              ...parsed.profile,
+              id: targetId,
+              pin_habilitado: Boolean(parsed.profile.pin_habilitado || hasLegacyHash),
+            },
+          });
+          if (initialSnap.profile.pin_habilitado) {
             try {
-              const hasHash = await hasStoredPinHash(DEFAULT_ACCOUNT_ID);
-              if (hasHash) {
-                initialSnap = sanitizeSnapshotForPersistence({
-                  ...initialSnap,
-                  profile: { ...initialSnap.profile, pin_habilitado: true },
-                });
+              if (legacyPin && /^\d{4,6}$/.test(legacyPin.trim())) {
+                const alreadyHashed = await hasStoredPinHash(targetId);
+                if (!alreadyHashed) {
+                  await savePinHash(legacyPin.trim(), targetId);
+                }
               }
-            } catch {
+              const hasHash = await hasStoredPinHash(targetId);
+              if (!hasHash) {
+                initialErr =
+                  'El bloqueo por PIN está activo, pero no se encontró la clave segura en este dispositivo. El acceso permanece bloqueado por seguridad.';
+              }
+            } catch (secError) {
+              console.error('[QashProvider] Error migrando PIN de cuenta:', secError);
+              initialErr =
+                'El bloqueo por PIN está activo, pero no se pudo acceder al almacenamiento seguro del dispositivo.';
+            }
+          }
+        } else {
+          initialErr =
+            'Los datos locales tenían un formato inválido; se cargó una copia segura.';
+          try {
+            const hasHash = await hasStoredPinHash(DEFAULT_ACCOUNT_ID);
+            if (hasHash) {
               initialSnap = sanitizeSnapshotForPersistence({
                 ...initialSnap,
                 profile: { ...initialSnap.profile, pin_habilitado: true },
               });
             }
+          } catch {
+            initialSnap = sanitizeSnapshotForPersistence({
+              ...initialSnap,
+              profile: { ...initialSnap.profile, pin_habilitado: true },
+            });
           }
         }
 
@@ -382,9 +474,7 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await AsyncStorage.setItem(getAccountSnapshotKey(primaryId), JSON.stringify(initialSnap));
         await AsyncStorage.setItem(ACCOUNTS_REGISTRY_KEY, JSON.stringify([primarySummary]));
         await AsyncStorage.setItem(ACTIVE_ACCOUNT_KEY, primaryId);
-        if (rawLegacy !== null) {
-          await AsyncStorage.removeItem(LEGACY_STORAGE_KEY);
-        }
+        await AsyncStorage.removeItem(LEGACY_STORAGE_KEY);
 
         if (active) {
           accountsRef.current = [primarySummary];
@@ -415,6 +505,7 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const persist = useCallback(
     (updater: (prev: QashSnapshot) => QashSnapshot) => {
+      if (!isMutationAuthorized()) return;
       const targetId = activeAccountIdRef.current;
       if (!targetId) return;
       const next = sanitizeSnapshotForPersistence(updater(snapshotRef.current));
@@ -439,11 +530,14 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setStorageError('No se pudo guardar localmente en el almacenamiento del dispositivo.');
       });
     },
-    [enqueueStorageOp],
+    [enqueueStorageOp, isMutationAuthorized],
   );
 
   const addTransaction = useCallback(
     (input: CreateTransactionInput): Transaction => {
+      if (!isMutationAuthorized()) {
+        throw new Error('Desbloquea tu sesión para registrar movimientos.');
+      }
       if (!Number.isFinite(input.monto)) {
         throw new Error('El monto de la transacción debe ser un número finito mayor a 0.');
       }
@@ -457,11 +551,16 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!matchingCat) {
         throw new Error('La categoría seleccionada no existe o no coincide con el tipo.');
       }
-      if (
-        input.fecha_registro !== undefined &&
-        (!input.fecha_registro.trim() || !Number.isFinite(Date.parse(input.fecha_registro)))
-      ) {
-        throw new Error('La fecha de la transacción es inválida.');
+      let normalizedDate = new Date().toISOString();
+      if (input.fecha_registro !== undefined) {
+        const strict = parseStrictDateInput(input.fecha_registro);
+        if (strict) {
+          normalizedDate = strict;
+        } else if (input.fecha_registro.trim() && Number.isFinite(Date.parse(input.fecha_registro))) {
+          normalizedDate = new Date(Date.parse(input.fecha_registro)).toISOString();
+        } else {
+          throw new Error('La fecha de la transacción es inválida.');
+        }
       }
       const rawAhorro = input.ahorro_asignado ?? 0;
       if (input.tipo === 'ingreso' && (!Number.isFinite(rawAhorro) || rawAhorro < 0)) {
@@ -480,7 +579,7 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
         tipo: input.tipo,
         descripcion: input.descripcion.trim() || (input.tipo === 'ingreso' ? 'Ingreso' : 'Gasto'),
         ubicacion: input.ubicacion?.trim() || undefined,
-        fecha_registro: input.fecha_registro?.trim() ?? new Date().toISOString(),
+        fecha_registro: normalizedDate,
         origen: input.origen ?? 'manual',
         ahorro_asignado: ahorro,
       };
@@ -491,21 +590,94 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }));
       return tx;
     },
-    [persist],
+    [isMutationAuthorized, persist],
+  );
+
+  const updateTransaction = useCallback(
+    (id: string, patch: UpdateTransactionInput): Transaction | null => {
+      if (!isMutationAuthorized()) return null;
+      const current = snapshotRef.current;
+      const target = current.transactions.find((t) => t.id === id);
+      if (!target) return null;
+
+      const nextType = patch.tipo ?? target.tipo;
+      const nextMonto = patch.monto !== undefined ? Math.round(patch.monto) : target.monto;
+      if (!Number.isFinite(nextMonto) || nextMonto <= 0 || nextMonto > MAX_SAFE_MONETARY_AMOUNT) {
+        throw new Error('El monto del movimiento es inválido.');
+      }
+      const nextCategoryId = patch.categoria_id ?? target.categoria_id;
+      const catValid = current.categories.some(
+        (c) => c.id === nextCategoryId && c.tipo === nextType,
+      );
+      if (!catValid) {
+        throw new Error('La categoría no coincide con el tipo de movimiento.');
+      }
+
+      let nextDate = target.fecha_registro;
+      if (patch.fecha_registro !== undefined) {
+        const strict = parseStrictDateInput(patch.fecha_registro);
+        if (strict) {
+          nextDate = strict;
+        } else if (patch.fecha_registro.trim() && Number.isFinite(Date.parse(patch.fecha_registro))) {
+          nextDate = new Date(Date.parse(patch.fecha_registro)).toISOString();
+        } else {
+          throw new Error('La fecha del movimiento es inválida.');
+        }
+      }
+
+      const rawAhorro =
+        patch.ahorro_asignado === null
+          ? 0
+          : (patch.ahorro_asignado ?? target.ahorro_asignado ?? 0);
+      const nextAhorro =
+        nextType === 'ingreso'
+          ? Math.min(nextMonto, Math.max(0, Math.round(rawAhorro)))
+          : undefined;
+
+      const updated: Transaction = {
+        ...target,
+        tipo: nextType,
+        categoria_id: nextCategoryId,
+        monto: nextMonto,
+        descripcion:
+          patch.descripcion !== undefined
+            ? patch.descripcion.trim() || (nextType === 'ingreso' ? 'Ingreso' : 'Gasto')
+            : target.descripcion,
+        ubicacion:
+          patch.ubicacion === null
+            ? undefined
+            : patch.ubicacion !== undefined
+              ? patch.ubicacion.trim() || undefined
+              : target.ubicacion,
+        fecha_registro: nextDate,
+        ahorro_asignado: nextAhorro,
+      };
+
+      persist((prev) => ({
+        ...prev,
+        transactions: prev.transactions.map((t) => (t.id === id ? updated : t)),
+      }));
+      return updated;
+    },
+    [isMutationAuthorized, persist],
   );
 
   const deleteTransaction = useCallback(
     (id: string) => {
+      if (!isMutationAuthorized()) return;
       persist((prev) => ({
         ...prev,
         transactions: prev.transactions.filter((t) => t.id !== id),
       }));
     },
-    [persist],
+    [isMutationAuthorized, persist],
   );
 
   const addLoan = useCallback(
     (input: CreateLoanInput): Loan => {
+      if (!isMutationAuthorized()) {
+        throw new Error('Desbloquea tu sesión para registrar préstamos.');
+      }
       const cleanContact = input.contacto_nombre.trim();
       if (!cleanContact) {
         throw new Error('El nombre del contacto o entidad es obligatorio.');
@@ -562,6 +734,9 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const registerLoanPayment = useCallback(
     (input: RegisterLoanPaymentInput): ActionResult & { payment?: LoanPayment } => {
+      if (!isMutationAuthorized()) {
+        return { ok: false, error: 'Desbloquea tu sesión para registrar abonos.' };
+      }
       const currentLoan = snapshotRef.current.loans.find((l) => l.id === input.prestamo_id);
       if (!currentLoan) {
         return { ok: false, error: 'Préstamo no encontrado.' };
@@ -592,28 +767,23 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
         nota: input.nota?.trim() || undefined,
       };
 
-      persist((prev) => {
-        const latestLoan = prev.loans.find((l) => l.id === input.prestamo_id);
-        if (!latestLoan || latestLoan.estado === 'saldado' || amount > latestLoan.saldo_pendiente) {
-          return prev;
-        }
-        return {
-          ...prev,
-          loanPayments: [payment, ...prev.loanPayments],
-          loans: prev.loans.map((loan) =>
-            loan.id === input.prestamo_id
-              ? applyLoanPayment(loan, prev.loanPayments, payment)
-              : loan,
-          ),
-        };
-      });
+      persist((prev) => ({
+        ...prev,
+        loanPayments: [payment, ...prev.loanPayments],
+        loans: prev.loans.map((loan) =>
+          loan.id === input.prestamo_id
+            ? applyLoanPayment(loan, prev.loanPayments, payment)
+            : loan,
+        ),
+      }));
       return { ok: true, payment };
     },
-    [persist],
+    [isMutationAuthorized, persist],
   );
 
   const settleLoan = useCallback(
     (loanId: string, nota?: string) => {
+      if (!isMutationAuthorized()) return;
       persist((prev) => {
         const target = prev.loans.find((l) => l.id === loanId);
         if (!target || target.estado === 'saldado' || target.saldo_pendiente <= 0) {
@@ -635,11 +805,33 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       });
     },
-    [persist],
+    [isMutationAuthorized, persist],
+  );
+
+  const deleteLoan = useCallback(
+    (loanId: string): ActionResult => {
+      if (!isMutationAuthorized()) {
+        return { ok: false, error: 'Desbloquea tu sesión para eliminar préstamos.' };
+      }
+      const exists = snapshotRef.current.loans.some((l) => l.id === loanId);
+      if (!exists) {
+        return { ok: false, error: 'Préstamo no encontrado.' };
+      }
+      persist((prev) => ({
+        ...prev,
+        loans: prev.loans.filter((l) => l.id !== loanId),
+        loanPayments: prev.loanPayments.filter((p) => p.prestamo_id !== loanId),
+      }));
+      return { ok: true };
+    },
+    [isMutationAuthorized, persist],
   );
 
   const addSavingsGoal = useCallback(
     (input: CreateSavingsGoalInput): SavingsGoal => {
+      if (!isMutationAuthorized()) {
+        throw new Error('Desbloquea tu sesión para crear metas de ahorro.');
+      }
       const cleanTitle = input.titulo.trim();
       if (!cleanTitle) {
         throw new Error('El título de la meta de ahorro es obligatorio.');
@@ -687,7 +879,10 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const contributeToGoal = useCallback(
-    (goalId: string, amount: number): ActionResult => {
+    (goalId: string, amount: number, source: 'auto' | 'reserve' = 'auto'): ActionResult => {
+      if (!isMutationAuthorized()) {
+        return { ok: false, error: 'Desbloquea tu sesión para aportar a tus metas.' };
+      }
       if (!Number.isFinite(amount)) {
         return { ok: false, error: 'Ingresa un monto válido mayor a 0.' };
       }
@@ -704,6 +899,12 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const capacity = computeGoalFundingCapacity(snapshotRef.current, safeAmount);
+      if (source === 'reserve' && safeAmount > capacity.freeReserve) {
+        return {
+          ok: false,
+          error: `Tu reserva libre actual es menor al aporte solicitado.`,
+        };
+      }
       if (!capacity.ok) {
         return {
           ok: false,
@@ -721,21 +922,25 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }));
       return { ok: true };
     },
-    [persist],
+    [isMutationAuthorized, persist],
   );
 
   const deleteSavingsGoal = useCallback(
     (goalId: string) => {
+      if (!isMutationAuthorized()) return;
       persist((prev) => ({
         ...prev,
         savingsGoals: prev.savingsGoals.filter((g) => g.id !== goalId),
       }));
     },
-    [persist],
+    [isMutationAuthorized, persist],
   );
 
   const addCategory = useCallback(
     (input: CreateCategoryInput): Category => {
+      if (!isMutationAuthorized()) {
+        throw new Error('Desbloquea tu sesión para crear categorías.');
+      }
       const cleanName = input.nombre.trim();
       if (!cleanName) {
         throw new Error('El nombre de la categoría no puede estar vacío.');
@@ -753,11 +958,43 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }));
       return category;
     },
-    [persist],
+    [isMutationAuthorized, persist],
+  );
+
+  const updateCategory = useCallback(
+    (
+      categoryId: string,
+      patch: Partial<Pick<CreateCategoryInput, 'nombre' | 'color'>>,
+    ): ActionResult => {
+      if (!isMutationAuthorized()) {
+        return { ok: false, error: 'Desbloquea tu sesión para editar categorías.' };
+      }
+      const target = snapshotRef.current.categories.find((c) => c.id === categoryId);
+      if (!target) {
+        return { ok: false, error: 'Categoría no encontrada.' };
+      }
+      const nextName = patch.nombre !== undefined ? patch.nombre.trim().slice(0, 40) : target.nombre;
+      if (!nextName) {
+        return { ok: false, error: 'El nombre de la categoría no puede estar vacío.' };
+      }
+      const nextColor =
+        patch.color && /^#[0-9a-fA-F]{6}$/.test(patch.color) ? patch.color : target.color;
+      persist((prev) => ({
+        ...prev,
+        categories: prev.categories.map((c) =>
+          c.id === categoryId ? { ...c, nombre: nextName, color: nextColor } : c,
+        ),
+      }));
+      return { ok: true };
+    },
+    [isMutationAuthorized, persist],
   );
 
   const deleteCategory = useCallback(
     (categoryId: string): ActionResult => {
+      if (!isMutationAuthorized()) {
+        return { ok: false, error: 'Desbloquea tu sesión para eliminar categorías.' };
+      }
       const current = snapshotRef.current;
       const target = current.categories.find((c) => c.id === categoryId);
       if (!target) {
@@ -789,21 +1026,10 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const updateProfile = useCallback(
     (patch: Partial<UserProfile>) => {
+      if (!isMutationAuthorized()) return;
       const safePatch: Partial<UserProfile> = {};
       if (typeof patch.nombre === 'string' && patch.nombre.trim()) {
         safePatch.nombre = patch.nombre.trim().slice(0, 80);
-      }
-      if (typeof patch.email === 'string' && isValidEmail(patch.email.trim())) {
-        const candidateEmail = patch.email.trim().toLowerCase().slice(0, 120);
-        const currentId = snapshotRef.current.profile.id;
-        const emailTaken = accountsRef.current.some(
-          (acc) => acc.id !== currentId && acc.email.trim().toLowerCase() === candidateEmail,
-        );
-        if (emailTaken) {
-          setStorageError('Ese correo electrónico ya pertenece a otra cuenta registrada.');
-          return;
-        }
-        safePatch.email = candidateEmail;
       }
       if (patch.moneda === 'COP' || patch.moneda === 'USD' || patch.moneda === 'EUR') {
         safePatch.moneda = patch.moneda;
@@ -811,11 +1037,22 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (patch.tema === 'claro' || patch.tema === 'oscuro') {
         safePatch.tema = patch.tema;
       }
-      if (typeof patch.pin_habilitado === 'boolean') {
-        safePatch.pin_habilitado = patch.pin_habilitado;
+      if (patch.avatar_icono !== undefined) {
+        if (patch.avatar_icono === '') {
+          safePatch.avatar_icono = undefined;
+        } else if (isValidAvatarIcon(patch.avatar_icono)) {
+          safePatch.avatar_icono = patch.avatar_icono;
+        }
       }
-      if (typeof patch.biometria_habilitada === 'boolean') {
-        safePatch.biometria_habilitada = patch.biometria_habilitada;
+      if (patch.avatar_imagen_uri !== undefined) {
+        if (patch.avatar_imagen_uri === '') {
+          safePatch.avatar_imagen_uri = undefined;
+        } else if (isValidAvatarDataUri(patch.avatar_imagen_uri)) {
+          safePatch.avatar_imagen_uri = patch.avatar_imagen_uri.trim();
+        } else {
+          setStorageError('La imagen seleccionada excede el tamaño permitido (220 KB) o tiene formato inválido.');
+          return;
+        }
       }
       if (typeof patch.notificaciones_habilitadas === 'boolean') {
         safePatch.notificaciones_habilitadas = patch.notificaciones_habilitadas;
@@ -842,30 +1079,175 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
 
-      persist((prev) => {
-        const nextPinEnabled = safePatch.pin_habilitado ?? prev.profile.pin_habilitado;
-        const nextBiometria =
-          nextPinEnabled && safePatch.biometria_habilitada !== undefined
-            ? safePatch.biometria_habilitada
-            : nextPinEnabled
-              ? prev.profile.biometria_habilitada
-              : false;
-        return {
+      persist((prev) => ({
+        ...prev,
+        profile: {
+          ...prev.profile,
+          ...safePatch,
+          id: prev.profile.id,
+        },
+      }));
+    },
+    [isMutationAuthorized, persist],
+  );
+
+  const setThemeMode = useCallback(
+    (mode: ThemeMode) => {
+      if (mode !== 'claro' && mode !== 'oscuro') return;
+      preferredThemeRef.current = mode;
+      void AsyncStorage.setItem(THEME_PREF_KEY, mode).catch(() => undefined);
+      if (activeAccountIdRef.current && isMutationAuthorized()) {
+        persist((prev) => ({
           ...prev,
           profile: {
             ...prev.profile,
-            ...safePatch,
-            id: prev.profile.id,
-            biometria_habilitada: nextBiometria,
+            tema: mode,
           },
-        };
-      });
+        }));
+      } else if (!activeAccountIdRef.current) {
+        const updatedGuest = sanitizeSnapshotForPersistence({
+          ...snapshotRef.current,
+          profile: {
+            ...snapshotRef.current.profile,
+            tema: mode,
+          },
+        });
+        snapshotRef.current = updatedGuest;
+        setSnapshot(updatedGuest);
+      }
     },
-    [persist],
+    [isMutationAuthorized, persist],
+  );
+
+  const configureLocalSecurity = useCallback(
+    async (params: {
+      enable: boolean;
+      method: AccessMethod;
+      newSecret?: string;
+      currentSecret?: string;
+    }): Promise<ActionResult> => {
+      const targetId = activeAccountIdRef.current;
+      if (!targetId || !isMutationAuthorized()) {
+        return { ok: false, error: 'Desbloquea tu sesión para cambiar la seguridad.' };
+      }
+
+      try {
+        return await enqueueStorageOp(async () => {
+          const hasExisting = (await hasStoredPinHash(targetId)) || snapshotRef.current.profile.pin_habilitado;
+          if (hasExisting) {
+            const candidate = params.currentSecret ?? '';
+            if (!candidate.trim()) {
+              return { ok: false, error: 'Debes ingresar tu PIN o contraseña actual para continuar.' };
+            }
+            const lockState = await loadPinLockoutState(targetId);
+            const now = Date.now();
+            if (lockState.lockedUntil > now) {
+              const secs = Math.ceil((lockState.lockedUntil - now) / 1000);
+              return { ok: false, error: `Demasiados intentos. Espera ${secs}s para intentar de nuevo.` };
+            }
+            const ok = await verifyStoredPin(candidate, targetId);
+            if (!ok) {
+              const failure = await recordPinFailureAttempt(targetId);
+              if (failure.lockedUntil > Date.now()) {
+                return {
+                  ok: false,
+                  error: `Clave actual incorrecta (${failure.failedAttempts}). Bloqueado temporalmente por ${failure.lockDurationSeconds}s.`,
+                };
+              }
+              return {
+                ok: false,
+                error: `Clave actual incorrecta (${failure.failedAttempts}/5).`,
+              };
+            }
+            await clearPinLockoutState(targetId);
+          }
+
+          if (params.enable) {
+            const validation = validateAccessSecret(params.newSecret ?? '', params.method);
+            if (!validation.valid || !validation.clean) {
+              return {
+                ok: false,
+                error: validation.error ?? 'Define primero un PIN (4-6 dígitos) o contraseña segura.',
+              };
+            }
+            await savePinHash(validation.clean, targetId);
+            await clearPinLockoutState(targetId);
+
+            const nextSnap = sanitizeSnapshotForPersistence({
+              ...snapshotRef.current,
+              profile: {
+                ...snapshotRef.current.profile,
+                pin_habilitado: true,
+                auth_method: params.method,
+              },
+            });
+            const nextRegistry = accountsRef.current.map((a) =>
+              a.id === targetId ? toAccountSummary(nextSnap.profile, a) : a,
+            );
+            await AsyncStorage.setItem(getAccountSnapshotKey(targetId), JSON.stringify(nextSnap));
+            await AsyncStorage.setItem(ACCOUNTS_REGISTRY_KEY, JSON.stringify(nextRegistry));
+
+            snapshotRef.current = nextSnap;
+            accountsRef.current = nextRegistry;
+            sessionUnlockedRef.current = targetId;
+            setSnapshot(nextSnap);
+            setAccounts(nextRegistry);
+            setSessionUnlockedAccountId(targetId);
+            return { ok: true };
+          }
+
+          await clearStoredPinHash(targetId);
+          await clearPinLockoutState(targetId);
+          const nextSnap = sanitizeSnapshotForPersistence({
+            ...snapshotRef.current,
+            profile: {
+              ...snapshotRef.current.profile,
+              pin_habilitado: false,
+              biometria_habilitada: false,
+            },
+          });
+          const nextRegistry = accountsRef.current.map((a) =>
+            a.id === targetId ? toAccountSummary(nextSnap.profile, a) : a,
+          );
+          await AsyncStorage.setItem(getAccountSnapshotKey(targetId), JSON.stringify(nextSnap));
+          await AsyncStorage.setItem(ACCOUNTS_REGISTRY_KEY, JSON.stringify(nextRegistry));
+
+          snapshotRef.current = nextSnap;
+          accountsRef.current = nextRegistry;
+          setSnapshot(nextSnap);
+          setAccounts(nextRegistry);
+          return { ok: true };
+        });
+      } catch {
+        return { ok: false, error: 'No se pudo actualizar la clave segura del dispositivo.' };
+      }
+    },
+    [enqueueStorageOp, isMutationAuthorized],
+  );
+
+  const setBiometricPreference = useCallback(
+    (enabled: boolean): ActionResult => {
+      if (!isMutationAuthorized()) {
+        return { ok: false, error: 'Desbloquea tu sesión primero.' };
+      }
+      if (enabled && !snapshotRef.current.profile.pin_habilitado) {
+        return { ok: false, error: 'Activa primero un PIN o contraseña local antes de habilitar la biometría.' };
+      }
+      persist((prev) => ({
+        ...prev,
+        profile: {
+          ...prev.profile,
+          biometria_habilitada: Boolean(enabled && prev.profile.pin_habilitado),
+        },
+      }));
+      return { ok: true };
+    },
+    [isMutationAuthorized, persist],
   );
 
   const confirmPendingNotification = useCallback(
     (notificationId: string, categoria_id: string, ubicacion?: string): Transaction | null => {
+      if (!isMutationAuthorized()) return null;
       const current = snapshotRef.current;
       const item = current.pendingNotifications.find((n) => n.id === notificationId);
       if (!item) return null;
@@ -919,16 +1301,20 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const dismissPendingNotification = useCallback(
     (notificationId: string) => {
+      if (!isMutationAuthorized()) return;
       persist((prev) => ({
         ...prev,
         pendingNotifications: prev.pendingNotifications.filter((n) => n.id !== notificationId),
       }));
     },
-    [persist],
+    [isMutationAuthorized, persist],
   );
 
   const simulateIncomingNotification = useCallback(
     (item: Omit<PendingNotificationItem, 'id' | 'fecha_detectada'>): PendingNotificationItem => {
+      if (!isMutationAuthorized()) {
+        throw new Error('Desbloquea tu sesión primero.');
+      }
       if (!Number.isFinite(item.monto) || item.monto <= 0 || item.monto > MAX_SAFE_MONETARY_AMOUNT) {
         throw new Error('El monto de la notificación simulada debe ser válido y mayor a 0.');
       }
@@ -947,38 +1333,76 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const exportAsJson = useCallback(
-    () => JSON.stringify(sanitizeSnapshotForPersistence(snapshot), null, 2),
+    (period: ExportPeriod = 'todo') => {
+      const sanitized = sanitizeSnapshotForPersistence(snapshot);
+      if (period === 'todo') {
+        return JSON.stringify(sanitized, null, 2);
+      }
+      const filtered = filterSnapshotForExport(sanitized, period);
+      return JSON.stringify(
+        {
+          profile: sanitized.profile,
+          categories: sanitized.categories,
+          transactions: filtered.transactions,
+          loans: filtered.loans,
+          loanPayments: filtered.loanPayments,
+          savingsGoals: filtered.savingsGoals,
+          periodo: filtered.bounds.label,
+        },
+        null,
+        2,
+      );
+    },
     [snapshot],
   );
 
-  const exportAsCsv = useCallback(() => {
-    const header =
-      'id,fecha_registro,tipo,categoria_id,monto,descripcion,ubicacion,origen,ahorro_asignado';
-    const escape = (v: string | number | undefined) => {
-      const str = v === undefined ? '' : String(v);
-      const singleLine = str.replace(/[\r\n]+/g, ' ');
-      const neutralized = neutralizeCsvFormula(singleLine);
-      return `"${neutralized.replace(/"/g, '""')}"`;
-    };
-    const rows = snapshot.transactions.map((t) =>
-      [
-        escape(t.id),
-        escape(t.fecha_registro),
-        escape(t.tipo),
-        escape(t.categoria_id),
-        escape(t.monto),
-        escape(t.descripcion),
-        escape(t.ubicacion),
-        escape(t.origen),
-        escape(t.ahorro_asignado ?? 0),
-      ].join(','),
-    );
-    return [header, ...rows].join('\n');
-  }, [snapshot.transactions]);
+  const exportAsCsv = useCallback(
+    (period: ExportPeriod = 'todo') => {
+      const categoryMap = new Map(snapshot.categories.map((c) => [c.id, c.nombre]));
+      const filtered = filterSnapshotForExport(snapshot, period);
+      const header =
+        'id,fecha_registro,tipo,categoria_id,categoria_nombre,monto,descripcion,ubicacion,origen,ahorro_asignado';
+      const escape = (v: string | number | undefined) => {
+        const str = v === undefined ? '' : String(v);
+        const singleLine = str.replace(/[\r\n]+/g, ' ');
+        const neutralized = neutralizeCsvFormula(singleLine);
+        return `"${neutralized.replace(/"/g, '""')}"`;
+      };
+      const rows = filtered.transactions.map((t) =>
+        [
+          escape(t.id),
+          escape(t.fecha_registro),
+          escape(t.tipo),
+          escape(t.categoria_id),
+          escape(categoryMap.get(t.categoria_id) ?? 'General'),
+          escape(t.monto),
+          escape(t.descripcion),
+          escape(t.ubicacion),
+          escape(t.origen),
+          escape(t.ahorro_asignado ?? 0),
+        ].join(','),
+      );
+      return [header, ...rows].join('\n');
+    },
+    [snapshot],
+  );
+
+  const exportAsPdf = useCallback(
+    (period: ExportPeriod = 'todo') => {
+      const generated = generateQashPdfReport(snapshot, period);
+      return {
+        bytes: generated.bytes,
+        filename: generated.filename,
+        summaryText: generated.summaryText,
+        totalRecords: generated.totalRecords,
+      };
+    },
+    [snapshot],
+  );
 
   const resetDemoData = useCallback(() => {
     const targetId = activeAccountIdRef.current;
-    if (!targetId) {
+    if (!targetId || !isMutationAuthorized()) {
       return;
     }
     const baseDemo = createInitialSeedSnapshot();
@@ -1017,27 +1441,72 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       console.error('[QashProvider] Error restaurando datos demo:', error);
       setStorageError('No se pudo restablecer el almacenamiento local.');
     });
-  }, [enqueueStorageOp]);
+  }, [enqueueStorageOp, isMutationAuthorized]);
+
+  const enterDemoMode = useCallback(async (): Promise<void> => {
+    await enqueueStorageOp(async () => {
+      const existingDemo = accountsRef.current.find((a) => a.id === DEFAULT_ACCOUNT_ID);
+      if (existingDemo) {
+        const hydratedDemo = await hydrateAccountSnapshot(existingDemo.id, existingDemo);
+        const updatedReg = accountsRef.current.map((acc) =>
+          acc.id === existingDemo.id ? toAccountSummary(hydratedDemo.snapshot.profile, acc) : acc,
+        );
+        await AsyncStorage.setItem(ACCOUNTS_REGISTRY_KEY, JSON.stringify(updatedReg));
+        await AsyncStorage.setItem(ACTIVE_ACCOUNT_KEY, existingDemo.id);
+        accountsRef.current = updatedReg;
+        activeAccountIdRef.current = existingDemo.id;
+        snapshotRef.current = hydratedDemo.snapshot;
+        setAccounts(updatedReg);
+        setActiveAccountId(existingDemo.id);
+        setSessionUnlockedAccountId(hydratedDemo.snapshot.profile.pin_habilitado ? null : existingDemo.id);
+        setSnapshot(hydratedDemo.snapshot);
+        setStorageError(hydratedDemo.errorMsg);
+        return;
+      }
+
+      const demoSnap = sanitizeSnapshotForPersistence(createInitialSeedSnapshot());
+      const demoSummary = toAccountSummary(demoSnap.profile);
+      const nextRegistry = [...accountsRef.current, demoSummary];
+      await AsyncStorage.setItem(getAccountSnapshotKey(DEFAULT_ACCOUNT_ID), JSON.stringify(demoSnap));
+      await AsyncStorage.setItem(ACCOUNTS_REGISTRY_KEY, JSON.stringify(nextRegistry));
+      await AsyncStorage.setItem(ACTIVE_ACCOUNT_KEY, DEFAULT_ACCOUNT_ID);
+
+      accountsRef.current = nextRegistry;
+      activeAccountIdRef.current = DEFAULT_ACCOUNT_ID;
+      snapshotRef.current = demoSnap;
+      sessionUnlockedRef.current = DEFAULT_ACCOUNT_ID;
+      setAccounts(nextRegistry);
+      setActiveAccountId(DEFAULT_ACCOUNT_ID);
+      setSessionUnlockedAccountId(DEFAULT_ACCOUNT_ID);
+      setSnapshot(demoSnap);
+      setStorageError(null);
+    });
+  }, [enqueueStorageOp, hydrateAccountSnapshot]);
 
   const createAccount = useCallback(
-    async (input: CreateLocalAccountInput): Promise<LocalAccountSummary> => {
+    async (input: CreateLocalAccountInput): Promise<CreateAccountResult> => {
       const cleanName = input.nombre.trim().slice(0, 80);
       if (!cleanName) {
-        throw new Error('El nombre de la cuenta es obligatorio.');
+        throw new Error('El nombre completo es obligatorio.');
       }
-      const cleanEmail = input.email.trim().toLowerCase().slice(0, 120);
-      if (!isValidEmail(cleanEmail)) {
-        throw new Error('Ingresa un correo electrónico válido para la nueva cuenta.');
+      const emailValidation = validateTrustedIdentityEmail(input.email);
+      if (!emailValidation.valid || !emailValidation.normalized) {
+        throw new Error(emailValidation.error ?? 'Ingresa un correo electrónico válido.');
       }
+      const cleanEmail = emailValidation.normalized.slice(0, 120);
 
-      const rawPin = input.pin?.trim() ?? '';
+      const rawSecretInput = input.secret ?? input.pin ?? '';
       let hasPin = false;
-      if (rawPin.length > 0) {
-        const check = validateAccessSecret(rawPin);
+      let resolvedMethod: AccessMethod | undefined = input.authMethod;
+      let cleanSecret = '';
+      if (rawSecretInput.trim().length > 0) {
+        const check = validateAccessSecret(rawSecretInput, input.authMethod);
         if (!check.valid || !check.clean) {
           throw new Error(check.error ?? 'La clave o PIN inicial no es válido.');
         }
         hasPin = true;
+        cleanSecret = check.clean;
+        resolvedMethod = check.kind;
       }
 
       return enqueueStorageOp(async () => {
@@ -1045,7 +1514,7 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
           (acc) => acc.email.trim().toLowerCase() === cleanEmail,
         );
         if (duplicate) {
-          throw new Error('Ya existe una cuenta local registrada con ese correo electrónico.');
+          throw new Error('Ya existe una cuenta registrada con ese correo electrónico.');
         }
 
         const newId = makeId('usr');
@@ -1062,6 +1531,8 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   moneda: input.moneda ?? 'COP',
                   tema: input.tema ?? 'claro',
                   pin_habilitado: hasPin,
+                  auth_method: resolvedMethod,
+                  avatar_icono: 'wallet-outline',
                   biometria_habilitada: false,
                 },
                 transactions: seeded.transactions.map((t) => ({ ...t, usuario_id: newId })),
@@ -1078,40 +1549,161 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
               pin_habilitado: hasPin,
             });
 
+        if (resolvedMethod) {
+          snap.profile.auth_method = resolvedMethod;
+        }
+        if (!snap.profile.avatar_icono) {
+          snap.profile.avatar_icono = 'wallet-outline';
+        }
+
         if (hasPin) {
-          await savePinHash(rawPin, newId);
+          await savePinHash(cleanSecret, newId);
           await clearPinLockoutState(newId);
         }
+
+        const recoveryKey = await generateRecoveryKeyCode();
+        await saveRecoveryKeyHash(recoveryKey, newId);
 
         const summaryRecord = toAccountSummary(snap.profile);
         const nextAccounts = [...accountsRef.current, summaryRecord];
 
         await AsyncStorage.setItem(getAccountSnapshotKey(newId), JSON.stringify(snap));
         await AsyncStorage.setItem(ACCOUNTS_REGISTRY_KEY, JSON.stringify(nextAccounts));
-        await AsyncStorage.setItem(ACTIVE_ACCOUNT_KEY, newId);
 
         accountsRef.current = nextAccounts;
-        activeAccountIdRef.current = newId;
-        snapshotRef.current = snap;
         setAccounts(nextAccounts);
-        setActiveAccountId(newId);
-        setSnapshot(snap);
+
+        if (input.deferSignIn) {
+          const randomBytes = await Crypto.getRandomBytesAsync(16);
+          const onboardingToken = Array.from(randomBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+          pendingOnboardingTokensRef.current.set(newId, onboardingToken);
+          await AsyncStorage.setItem(ACTIVE_ACCOUNT_KEY, SIGNED_OUT_SENTINEL);
+          activeAccountIdRef.current = null;
+          snapshotRef.current = createGuestSnapshot(preferredThemeRef.current);
+          setActiveAccountId(null);
+          sessionUnlockedRef.current = null;
+          setSessionUnlockedAccountId(null);
+          setSnapshot(snapshotRef.current);
+          setStorageError(null);
+          return { ...summaryRecord, recoveryKey, onboardingToken };
+        } else {
+          await AsyncStorage.setItem(ACTIVE_ACCOUNT_KEY, newId);
+          activeAccountIdRef.current = newId;
+          snapshotRef.current = snap;
+          sessionUnlockedRef.current = hasPin ? null : newId;
+          setActiveAccountId(newId);
+          setSessionUnlockedAccountId(hasPin ? null : newId);
+          setSnapshot(snap);
+        }
         setStorageError(null);
 
-        return summaryRecord;
+        return { ...summaryRecord, recoveryKey };
       });
     },
     [enqueueStorageOp],
   );
 
-  const switchAccount = useCallback(
-    async (accountId: string): Promise<ActionResult> => {
+  const completeOnboardingSession = useCallback(
+    async (accountId: string, onboardingToken: string): Promise<ActionResult> => {
+      const expectedToken = pendingOnboardingTokensRef.current.get(accountId);
+      if (!expectedToken || expectedToken !== onboardingToken) {
+        return { ok: false, error: 'Inicia sesión con tu correo y clave para continuar.' };
+      }
+      pendingOnboardingTokensRef.current.delete(accountId);
+      return enqueueStorageOp(async () => {
+        const target = accountsRef.current.find((a) => a.id === accountId);
+        if (!target) {
+          return { ok: false, error: 'Inicia sesión con tu nueva cuenta.' };
+        }
+        const hydratedAcc = await hydrateAccountSnapshot(target.id, target);
+        const updatedRegistry = accountsRef.current.map((acc) =>
+          acc.id === target.id ? toAccountSummary(hydratedAcc.snapshot.profile, acc) : acc,
+        );
+        await AsyncStorage.setItem(ACCOUNTS_REGISTRY_KEY, JSON.stringify(updatedRegistry));
+        await AsyncStorage.setItem(ACTIVE_ACCOUNT_KEY, target.id);
+
+        accountsRef.current = updatedRegistry;
+        activeAccountIdRef.current = target.id;
+        snapshotRef.current = hydratedAcc.snapshot;
+        sessionUnlockedRef.current = target.id;
+        setAccounts(updatedRegistry);
+        setActiveAccountId(target.id);
+        setSessionUnlockedAccountId(target.id);
+        setSnapshot(hydratedAcc.snapshot);
+        setStorageError(hydratedAcc.errorMsg);
+        return { ok: true };
+      });
+    },
+    [enqueueStorageOp, hydrateAccountSnapshot],
+  );
+
+  const loginWithCredentials = useCallback(
+    async (email: string, secret: string): Promise<ActionResult> => {
+      const cleanEmail = email.trim().toLowerCase();
+      if (!isValidEmail(cleanEmail)) {
+        return { ok: false, error: 'Ingresa un correo electrónico válido.' };
+      }
+
       try {
         return await enqueueStorageOp(async () => {
-          const target = accountsRef.current.find((a) => a.id === accountId);
-          if (!target) {
-            return { ok: false, error: 'La cuenta seleccionada no existe en este dispositivo.' };
+          const candidate = secret ?? '';
+          if (!candidate.trim()) {
+            await performDummyPbkdf2Work();
+            return {
+              ok: false,
+              error: 'Credenciales inválidas. Verifica tu correo y tu PIN o contraseña.',
+            };
           }
+          const target = accountsRef.current.find(
+            (a) => a.email.trim().toLowerCase() === cleanEmail,
+          );
+          if (!target) {
+            await performDummyPbkdf2Work();
+            return {
+              ok: false,
+              error: 'Credenciales inválidas. Verifica tu correo y tu PIN o contraseña.',
+            };
+          }
+
+          let hasHash = false;
+          try {
+            hasHash = await hasStoredPinHash(target.id);
+          } catch {
+            return {
+              ok: false,
+              error: 'No se pudo acceder al almacenamiento seguro del dispositivo.',
+            };
+          }
+
+          const isProtected = target.pin_habilitado || hasHash;
+          if (isProtected) {
+            const lockState = await loadPinLockoutState(target.id);
+            const now = Date.now();
+            if (lockState.lockedUntil > now) {
+              const secs = Math.ceil((lockState.lockedUntil - now) / 1000);
+              return {
+                ok: false,
+                error: `Demasiados intentos fallidos. Espera ${secs}s para intentar de nuevo.`,
+              };
+            }
+            const validSecret = await verifyStoredPin(candidate, target.id);
+            if (!validSecret) {
+              const failure = await recordPinFailureAttempt(target.id);
+              if (failure.lockedUntil > Date.now()) {
+                return {
+                  ok: false,
+                  error: `Demasiados intentos fallidos. Espera ${failure.lockDurationSeconds}s para intentar de nuevo.`,
+                };
+              }
+              return {
+                ok: false,
+                error: 'Credenciales inválidas. Verifica tu correo y tu PIN o contraseña.',
+              };
+            }
+            await clearPinLockoutState(target.id);
+          }
+
+          pendingOnboardingTokensRef.current.delete(target.id);
           const hydratedAcc = await hydrateAccountSnapshot(target.id, target);
           const updatedRegistry = accountsRef.current.map((acc) =>
             acc.id === target.id ? toAccountSummary(hydratedAcc.snapshot.profile, acc) : acc,
@@ -1122,8 +1714,314 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
           accountsRef.current = updatedRegistry;
           activeAccountIdRef.current = target.id;
           snapshotRef.current = hydratedAcc.snapshot;
+          sessionUnlockedRef.current = target.id;
           setAccounts(updatedRegistry);
           setActiveAccountId(target.id);
+          setSessionUnlockedAccountId(target.id);
+          setSnapshot(hydratedAcc.snapshot);
+          setStorageError(hydratedAcc.errorMsg);
+          return { ok: true };
+        });
+      } catch (error) {
+        console.error('[QashProvider] Error iniciando sesión:', error);
+        return { ok: false, error: 'No se pudo verificar el acceso en el almacenamiento local.' };
+      }
+    },
+    [enqueueStorageOp, hydrateAccountSnapshot],
+  );
+
+  const recoverAccessWithEmail = useCallback(
+    async (params: {
+      email: string;
+      recoveryKey: string;
+      newSecret: string;
+      authMethod: AccessMethod;
+    }): Promise<ActionResult & { recoveryKey?: string }> => {
+      const cleanEmail = params.email.trim().toLowerCase();
+      if (!isValidEmail(cleanEmail)) {
+        return { ok: false, error: 'Ingresa el correo electrónico registrado.' };
+      }
+      const keyInput = params.recoveryKey.trim().toUpperCase();
+      if (!keyInput) {
+        return { ok: false, error: 'Ingresa tu Llave de Recuperación personal.' };
+      }
+      const secretCheck = validateAccessSecret(params.newSecret, params.authMethod);
+      if (!secretCheck.valid || !secretCheck.clean) {
+        return { ok: false, error: secretCheck.error ?? 'La nueva clave no es válida.' };
+      }
+      const verifiedNewSecret = secretCheck.clean;
+
+      try {
+        return await enqueueStorageOp(async () => {
+          const uniformFailMsg =
+            'No fue posible validar ese correo y llave de recuperación en este dispositivo.';
+          const target = accountsRef.current.find(
+            (a) => a.email.trim().toLowerCase() === cleanEmail,
+          );
+          if (!target) {
+            await performDummyPbkdf2Work();
+            return { ok: false, error: uniformFailMsg };
+          }
+
+          let hasRecovery = false;
+          try {
+            hasRecovery = await hasStoredRecoveryKey(target.id);
+          } catch {
+            return {
+              ok: false,
+              error: 'No se pudo acceder al almacenamiento seguro del dispositivo.',
+            };
+          }
+          if (!hasRecovery) {
+            await performDummyPbkdf2Work();
+            return { ok: false, error: uniformFailMsg };
+          }
+
+          const lockState = await loadPinLockoutState(target.id);
+          const now = Date.now();
+          if (lockState.lockedUntil > now) {
+            const secs = Math.ceil((lockState.lockedUntil - now) / 1000);
+            return {
+              ok: false,
+              error: `Recuperación bloqueada temporalmente. Espera ${secs}s.`,
+            };
+          }
+
+          const keyOk = await verifyStoredRecoveryKey(keyInput, target.id);
+          if (!keyOk) {
+            const failure = await recordPinFailureAttempt(target.id);
+            if (failure.lockedUntil > Date.now()) {
+              return {
+                ok: false,
+                error: `Demasiados intentos fallidos. Espera ${failure.lockDurationSeconds}s.`,
+              };
+            }
+            return { ok: false, error: uniformFailMsg };
+          }
+
+          await savePinHash(verifiedNewSecret, target.id);
+          const nextRecoveryKey = await generateRecoveryKeyCode();
+          await saveRecoveryKeyHash(nextRecoveryKey, target.id);
+          await clearPinLockoutState(target.id);
+
+          const hydratedAcc = await hydrateAccountSnapshot(target.id, target);
+          const updatedSnap: QashSnapshot = sanitizeSnapshotForPersistence({
+            ...hydratedAcc.snapshot,
+            profile: {
+              ...hydratedAcc.snapshot.profile,
+              pin_habilitado: true,
+              auth_method: params.authMethod,
+            },
+          });
+          await AsyncStorage.setItem(getAccountSnapshotKey(target.id), JSON.stringify(updatedSnap));
+
+          const updatedRegistry = accountsRef.current.map((acc) =>
+            acc.id === target.id ? toAccountSummary(updatedSnap.profile, acc) : acc,
+          );
+          await AsyncStorage.setItem(ACCOUNTS_REGISTRY_KEY, JSON.stringify(updatedRegistry));
+
+          accountsRef.current = updatedRegistry;
+          setAccounts(updatedRegistry);
+          if (activeAccountIdRef.current === target.id) {
+            snapshotRef.current = updatedSnap;
+            setSnapshot(updatedSnap);
+          }
+          return { ok: true, recoveryKey: nextRecoveryKey };
+        });
+      } catch (error) {
+        console.error('[QashProvider] Error recuperando acceso:', error);
+        return { ok: false, error: 'No se pudo restablecer la clave en el dispositivo.' };
+      }
+    },
+    [enqueueStorageOp, hydrateAccountSnapshot],
+  );
+
+  const regenerateRecoveryKey = useCallback(
+    async (currentSecret?: string): Promise<ActionResult & { recoveryKey?: string }> => {
+      const targetId = activeAccountIdRef.current;
+      if (!targetId) {
+        return { ok: false, error: 'Debes iniciar sesión para gestionar tu llave de recuperación.' };
+      }
+
+      try {
+        return await enqueueStorageOp(async () => {
+          let hasHash = false;
+          try {
+            hasHash = await hasStoredPinHash(targetId);
+          } catch {
+            return {
+              ok: false,
+              error: 'No se pudo verificar tu clave actual en el almacenamiento seguro.',
+            };
+          }
+
+          if (snapshotRef.current.profile.pin_habilitado || hasHash) {
+            const candidate = currentSecret ?? '';
+            if (!candidate.trim()) {
+              return {
+                ok: false,
+                error: 'Ingresa tu PIN o contraseña actual para regenerar tu llave de recuperación.',
+              };
+            }
+            const lockState = await loadPinLockoutState(targetId);
+            const now = Date.now();
+            if (lockState.lockedUntil > now) {
+              const secs = Math.ceil((lockState.lockedUntil - now) / 1000);
+              return { ok: false, error: `Demasiados intentos. Espera ${secs}s.` };
+            }
+            const ok = await verifyStoredPin(candidate, targetId);
+            if (!ok) {
+              const failure = await recordPinFailureAttempt(targetId);
+              return {
+                ok: false,
+                error: `Clave actual incorrecta (${failure.failedAttempts}/5).`,
+              };
+            }
+            await clearPinLockoutState(targetId);
+          }
+
+          const recoveryKey = await generateRecoveryKeyCode();
+          await saveRecoveryKeyHash(recoveryKey, targetId);
+          return { ok: true, recoveryKey };
+        });
+      } catch {
+        return { ok: false, error: 'No se pudo generar la llave de recuperación.' };
+      }
+    },
+    [enqueueStorageOp],
+  );
+
+  const changeAccountEmail = useCallback(
+    async (newEmail: string, currentSecret?: string): Promise<ActionResult> => {
+      const targetId = activeAccountIdRef.current;
+      if (!targetId) {
+        return { ok: false, error: 'Debes haber iniciado sesión para cambiar tu correo.' };
+      }
+
+      const emailCheck = validateTrustedIdentityEmail(newEmail);
+      if (!emailCheck.valid || !emailCheck.normalized) {
+        return { ok: false, error: emailCheck.error ?? 'Correo electrónico inválido.' };
+      }
+      const nextEmail = emailCheck.normalized.slice(0, 120);
+
+      try {
+        return await enqueueStorageOp(async () => {
+          const emailTaken = accountsRef.current.some(
+            (acc) => acc.id !== targetId && acc.email.trim().toLowerCase() === nextEmail,
+          );
+          if (emailTaken) {
+            return {
+              ok: false,
+              error: 'Ese correo electrónico ya está asociado a otra cuenta local.',
+            };
+          }
+
+          let hasHash = false;
+          try {
+            hasHash = await hasStoredPinHash(targetId);
+          } catch {
+            return {
+              ok: false,
+              error: 'No se pudo validar tu sesión segura.',
+            };
+          }
+
+          if (snapshotRef.current.profile.pin_habilitado || hasHash) {
+            const candidate = currentSecret ?? '';
+            if (!candidate.trim()) {
+              return {
+                ok: false,
+                error: 'Por seguridad, confirma tu PIN o contraseña actual para cambiar tu correo.',
+              };
+            }
+            const lockState = await loadPinLockoutState(targetId);
+            const now = Date.now();
+            if (lockState.lockedUntil > now) {
+              const secs = Math.ceil((lockState.lockedUntil - now) / 1000);
+              return { ok: false, error: `Demasiados intentos. Espera ${secs}s.` };
+            }
+            const ok = await verifyStoredPin(candidate, targetId);
+            if (!ok) {
+              const failure = await recordPinFailureAttempt(targetId);
+              return {
+                ok: false,
+                error: `Clave actual incorrecta (${failure.failedAttempts}/5).`,
+              };
+            }
+            await clearPinLockoutState(targetId);
+          }
+
+          const updatedSnap = sanitizeSnapshotForPersistence({
+            ...snapshotRef.current,
+            profile: { ...snapshotRef.current.profile, email: nextEmail },
+          });
+          const updatedRegistry = accountsRef.current.map((acc) =>
+            acc.id === targetId ? toAccountSummary(updatedSnap.profile, acc) : acc,
+          );
+          await AsyncStorage.setItem(getAccountSnapshotKey(targetId), JSON.stringify(updatedSnap));
+          await AsyncStorage.setItem(ACCOUNTS_REGISTRY_KEY, JSON.stringify(updatedRegistry));
+
+          accountsRef.current = updatedRegistry;
+          snapshotRef.current = updatedSnap;
+          setAccounts(updatedRegistry);
+          setSnapshot(updatedSnap);
+          return { ok: true };
+        });
+      } catch {
+        return { ok: false, error: 'No se pudo actualizar el correo electrónico.' };
+      }
+    },
+    [enqueueStorageOp],
+  );
+
+  const switchAccount = useCallback(
+    async (accountId: string, secret?: string): Promise<ActionResult> => {
+      try {
+        return await enqueueStorageOp(async () => {
+          const target = accountsRef.current.find((a) => a.id === accountId);
+          if (!target) {
+            return { ok: false, error: 'La cuenta seleccionada no existe en este dispositivo.' };
+          }
+
+          let hasHash = false;
+          try {
+            hasHash = await hasStoredPinHash(target.id);
+          } catch {
+            return { ok: false, error: 'No se pudo verificar la seguridad de la cuenta.' };
+          }
+          if (target.pin_habilitado || hasHash) {
+            const candidate = typeof secret === 'string' ? secret : '';
+            if (!candidate.trim()) {
+              return { ok: false, error: 'Se requiere tu PIN o contraseña para cambiar a esa cuenta.' };
+            }
+            const lockState = await loadPinLockoutState(target.id);
+            const now = Date.now();
+            if (lockState.lockedUntil > now) {
+              const secs = Math.ceil((lockState.lockedUntil - now) / 1000);
+              return { ok: false, error: `Demasiados intentos. Espera ${secs}s.` };
+            }
+            const ok = await verifyStoredPin(candidate, target.id);
+            if (!ok) {
+              await recordPinFailureAttempt(target.id);
+              return { ok: false, error: 'Credenciales inválidas para cambiar a esa cuenta.' };
+            }
+            await clearPinLockoutState(target.id);
+          }
+
+          const hydratedAcc = await hydrateAccountSnapshot(target.id, target);
+          const updatedRegistry = accountsRef.current.map((acc) =>
+            acc.id === target.id ? toAccountSummary(hydratedAcc.snapshot.profile, acc) : acc,
+          );
+          await AsyncStorage.setItem(ACCOUNTS_REGISTRY_KEY, JSON.stringify(updatedRegistry));
+          await AsyncStorage.setItem(ACTIVE_ACCOUNT_KEY, target.id);
+
+          accountsRef.current = updatedRegistry;
+          activeAccountIdRef.current = target.id;
+          snapshotRef.current = hydratedAcc.snapshot;
+          sessionUnlockedRef.current = target.id;
+          setAccounts(updatedRegistry);
+          setActiveAccountId(target.id);
+          setSessionUnlockedAccountId(target.id);
           setSnapshot(hydratedAcc.snapshot);
           setStorageError(hydratedAcc.errorMsg);
           return { ok: true };
@@ -1138,7 +2036,9 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signOutAccount = useCallback(async (): Promise<void> => {
     await enqueueStorageOp(async () => {
+      clearNativeExportCacheSafe();
       await AsyncStorage.setItem(ACTIVE_ACCOUNT_KEY, SIGNED_OUT_SENTINEL);
+      sessionUnlockedRef.current = null;
       enterGuestState();
     });
   }, [enqueueStorageOp, enterGuestState]);
@@ -1152,12 +2052,6 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (!target) {
             return { ok: false, error: 'Cuenta no encontrada.' };
           }
-          if (currentList.length <= 1) {
-            return {
-              ok: false,
-              error: 'Debe permanecer al menos una cuenta registrada en el dispositivo.',
-            };
-          }
 
           let hasHash = false;
           try {
@@ -1170,8 +2064,8 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
 
           if (target.pin_habilitado || hasHash) {
-            const candidate = typeof currentPin === 'string' ? currentPin.trim() : '';
-            if (!candidate) {
+            const candidate = typeof currentPin === 'string' ? currentPin : '';
+            if (!candidate.trim()) {
               return {
                 ok: false,
                 error: 'Ingresa el PIN o contraseña actual de esta cuenta para eliminarla.',
@@ -1206,7 +2100,9 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const remaining = currentList.filter((a) => a.id !== accountId);
           await AsyncStorage.removeItem(getAccountSnapshotKey(accountId));
           await clearStoredPinHash(accountId);
+          await clearStoredRecoveryKey(accountId);
           await clearPinLockoutState(accountId);
+          clearNativeExportCacheSafe();
           await AsyncStorage.setItem(ACCOUNTS_REGISTRY_KEY, JSON.stringify(remaining));
 
           accountsRef.current = remaining;
@@ -1246,28 +2142,44 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ...snapshot,
       accounts,
       activeAccountId,
+      sessionUnlockedAccountId,
+      markSessionLocked,
+      markSessionUnlocked,
       hydrated,
       storageError,
       clearStorageError,
       summary,
       addTransaction,
+      updateTransaction,
       deleteTransaction,
       addLoan,
       registerLoanPayment,
       settleLoan,
+      deleteLoan,
       addSavingsGoal,
       contributeToGoal,
       deleteSavingsGoal,
       addCategory,
+      updateCategory,
       deleteCategory,
       updateProfile,
+      setThemeMode,
+      configureLocalSecurity,
+      setBiometricPreference,
       confirmPendingNotification,
       dismissPendingNotification,
       simulateIncomingNotification,
       exportAsJson,
       exportAsCsv,
+      exportAsPdf,
       resetDemoData,
+      enterDemoMode,
       createAccount,
+      completeOnboardingSession,
+      loginWithCredentials,
+      recoverAccessWithEmail,
+      regenerateRecoveryKey,
+      changeAccountEmail,
       switchAccount,
       signOutAccount,
       deleteAccount,
@@ -1278,28 +2190,44 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
       snapshot,
       accounts,
       activeAccountId,
+      sessionUnlockedAccountId,
+      markSessionLocked,
+      markSessionUnlocked,
       hydrated,
       storageError,
       clearStorageError,
       summary,
       addTransaction,
+      updateTransaction,
       deleteTransaction,
       addLoan,
       registerLoanPayment,
       settleLoan,
+      deleteLoan,
       addSavingsGoal,
       contributeToGoal,
       deleteSavingsGoal,
       addCategory,
+      updateCategory,
       deleteCategory,
       updateProfile,
+      setThemeMode,
+      configureLocalSecurity,
+      setBiometricPreference,
       confirmPendingNotification,
       dismissPendingNotification,
       simulateIncomingNotification,
       exportAsJson,
       exportAsCsv,
+      exportAsPdf,
       resetDemoData,
+      enterDemoMode,
       createAccount,
+      completeOnboardingSession,
+      loginWithCredentials,
+      recoverAccessWithEmail,
+      regenerateRecoveryKey,
+      changeAccountEmail,
       switchAccount,
       signOutAccount,
       deleteAccount,

@@ -10,6 +10,8 @@ import type {
   UserProfile,
 } from '../../types/models';
 import type { TransactionFilters } from '../../types/services';
+import { isValidAvatarDataUri, isValidAvatarIcon } from '../../utils/avatarHelper';
+import { MAX_SAFE_MONETARY_AMOUNT, parseHumanDateToYmd } from '../../utils/formatters';
 
 const VALID_CURRENCIES = new Set(['COP', 'USD', 'EUR']);
 const VALID_THEMES = new Set(['claro', 'oscuro']);
@@ -35,11 +37,29 @@ function isNonNegativeFinite(v: unknown): v is number {
 function isValidProfile(candidate: unknown): candidate is UserProfile {
   if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return false;
   const p = candidate as Partial<UserProfile>;
-  if (!isNonEmptyString(p.id) || typeof p.nombre !== 'string' || typeof p.email !== 'string') {
+  if (
+    !isNonEmptyString(p.id) ||
+    p.id.length > 80 ||
+    typeof p.nombre !== 'string' ||
+    p.nombre.length > 120 ||
+    typeof p.email !== 'string' ||
+    p.email.length > 160
+  ) {
     return false;
   }
   if (!p.moneda || !VALID_CURRENCIES.has(p.moneda)) return false;
   if (p.tema !== undefined && !VALID_THEMES.has(p.tema)) return false;
+  if (p.pin_codigo !== undefined && typeof p.pin_codigo !== 'string') return false;
+  if (p.avatar_icono !== undefined && p.avatar_icono !== '' && !isValidAvatarIcon(p.avatar_icono)) {
+    return false;
+  }
+  if (
+    p.avatar_imagen_uri !== undefined &&
+    p.avatar_imagen_uri !== '' &&
+    !isValidAvatarDataUri(p.avatar_imagen_uri)
+  ) {
+    return false;
+  }
   if (
     p.modo_ahorro_default !== undefined &&
     p.modo_ahorro_default !== 'porcentaje' &&
@@ -47,7 +67,10 @@ function isValidProfile(candidate: unknown): candidate is UserProfile {
   ) {
     return false;
   }
-  if (p.monto_ahorro_default !== undefined && !isNonNegativeFinite(p.monto_ahorro_default)) {
+  if (
+    p.monto_ahorro_default !== undefined &&
+    (!isNonNegativeFinite(p.monto_ahorro_default) || p.monto_ahorro_default > MAX_SAFE_MONETARY_AMOUNT)
+  ) {
     return false;
   }
   if (
@@ -198,13 +221,35 @@ export function isValidSnapshot(value: unknown): value is QashSnapshot {
     return false;
   }
 
+  const profileId = candidate.profile.id;
   return (
     candidate.categories.every(isValidCategory) &&
-    candidate.transactions.every(isValidTransaction) &&
-    candidate.loans.every(isValidLoan) &&
-    candidate.loanPayments.every(isValidLoanPayment) &&
-    candidate.savingsGoals.every(isValidSavingsGoal) &&
-    candidate.pendingNotifications.every(isValidPendingNotification)
+    candidate.transactions.every(
+      (tx) =>
+        isValidTransaction(tx) &&
+        tx.usuario_id === profileId &&
+        tx.monto <= MAX_SAFE_MONETARY_AMOUNT,
+    ) &&
+    candidate.loans.every(
+      (loan) =>
+        isValidLoan(loan) &&
+        loan.usuario_id === profileId &&
+        loan.monto_inicial <= MAX_SAFE_MONETARY_AMOUNT &&
+        loan.total_a_pagar <= MAX_SAFE_MONETARY_AMOUNT * 2,
+    ) &&
+    candidate.loanPayments.every(
+      (pay) => isValidLoanPayment(pay) && pay.monto_abonado <= MAX_SAFE_MONETARY_AMOUNT * 2,
+    ) &&
+    candidate.savingsGoals.every(
+      (goal) =>
+        isValidSavingsGoal(goal) &&
+        goal.usuario_id === profileId &&
+        goal.monto_objetivo <= MAX_SAFE_MONETARY_AMOUNT &&
+        goal.monto_actual <= MAX_SAFE_MONETARY_AMOUNT,
+    ) &&
+    candidate.pendingNotifications.every(
+      (notif) => isValidPendingNotification(notif) && notif.monto <= MAX_SAFE_MONETARY_AMOUNT,
+    )
   );
 }
 
@@ -345,15 +390,18 @@ export function applyLoanPayment(
 function parseFilterBoundaryMs(raw: string, endOfDay: boolean): number | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
-  if (ymd) {
-    const year = Number(ymd[1]);
-    const month = Number(ymd[2]);
-    const day = Number(ymd[3]);
-    const dt = endOfDay
-      ? new Date(year, month - 1, day, 23, 59, 59, 999)
-      : new Date(year, month - 1, day, 0, 0, 0, 0);
-    return Number.isNaN(dt.getTime()) ? null : dt.getTime();
+  const normalizedYmd = parseHumanDateToYmd(trimmed);
+  if (normalizedYmd) {
+    const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(normalizedYmd);
+    if (ymd) {
+      const year = Number(ymd[1]);
+      const month = Number(ymd[2]);
+      const day = Number(ymd[3]);
+      const dt = endOfDay
+        ? new Date(year, month - 1, day, 23, 59, 59, 999)
+        : new Date(year, month - 1, day, 0, 0, 0, 0);
+      return Number.isNaN(dt.getTime()) ? null : dt.getTime();
+    }
   }
   const dt = new Date(trimmed);
   return Number.isNaN(dt.getTime()) ? null : dt.getTime();

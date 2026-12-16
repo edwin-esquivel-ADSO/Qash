@@ -29,20 +29,37 @@ jest.mock('expo-secure-store', () => {
 });
 
 jest.mock('expo-local-authentication', () => ({
+  AuthenticationType: {
+    FINGERPRINT: 1,
+    FACIAL_RECOGNITION: 2,
+    IRIS: 3,
+  },
+  SecurityLevel: {
+    NONE: 0,
+    SECRET: 1,
+    BIOMETRIC_WEAK: 2,
+    BIOMETRIC_STRONG: 3,
+  },
   hasHardwareAsync: jest.fn(async () => true),
   isEnrolledAsync: jest.fn(async () => true),
+  supportedAuthenticationTypesAsync: jest.fn(async () => [1]),
+  getEnrolledLevelAsync: jest.fn(async () => 3),
   authenticateAsync: jest.fn(async () => ({ success: true })),
 }));
 
-jest.mock('expo-file-system', () => ({
-  Paths: { cache: 'file:///cache' },
-  File: jest.fn().mockImplementation(() => ({
+jest.mock('expo-file-system', () => {
+  const FileMock: any = jest.fn().mockImplementation(() => ({
     uri: 'file:///cache/qash-respaldo.json',
     create: jest.fn(),
     write: jest.fn(),
     delete: jest.fn(),
-  })),
-}));
+  }));
+  FileMock.pickFileAsync = jest.fn(async () => ({ canceled: true, result: null }));
+  return {
+    Paths: { cache: 'file:///cache' },
+    File: FileMock,
+  };
+});
 
 jest.mock('expo-sharing', () => ({
   isAvailableAsync: jest.fn(async () => false),
