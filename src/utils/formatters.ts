@@ -6,6 +6,8 @@ import type {
   Transaction,
 } from '../types/models';
 
+export const MAX_SAFE_MONETARY_AMOUNT = 1_000_000_000_000;
+
 const CURRENCY_CONFIG: Record<CurrencyCode, { symbol: string; locale: string }> = {
   COP: { symbol: '$', locale: 'es-CO' },
   USD: { symbol: 'US$', locale: 'en-US' },
@@ -15,19 +17,37 @@ const CURRENCY_CONFIG: Record<CurrencyCode, { symbol: string; locale: string }> 
 export function formatCurrency(amount: number, currency: CurrencyCode = 'COP'): string {
   const safe = Number.isFinite(amount) ? amount : 0;
   const { symbol } = CURRENCY_CONFIG[currency] ?? CURRENCY_CONFIG.COP;
-  const absFormatted = Math.round(Math.abs(safe))
-    .toString()
-    .replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  const abs = Math.abs(safe);
+  let digits: string;
+  if (abs < 1e15) {
+    digits = String(Math.round(abs));
+  } else if (typeof BigInt === 'function') {
+    try {
+      digits = BigInt(Math.trunc(abs)).toString();
+    } catch {
+      digits = String(MAX_SAFE_MONETARY_AMOUNT);
+    }
+  } else {
+    digits = String(MAX_SAFE_MONETARY_AMOUNT);
+  }
+  const absFormatted = digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
   return safe < 0 ? `-${symbol}${absFormatted}` : `${symbol}${absFormatted}`;
 }
 
 export function parseAmountInput(raw: string): number {
+  if (typeof raw !== 'string') {
+    return 0;
+  }
   const trimmed = raw.trim();
   if (!trimmed || trimmed.includes('-')) {
     return 0;
   }
-  let normalized = trimmed.replace(/[^\d.,]/g, '');
-  if (!normalized) {
+
+  let normalized = trimmed
+    .replace(/^(?:us\$|cop|usd|eur|\$|€)\s*/i, '')
+    .replace(/\s*(?:cop|usd|eur)\s*$/i, '')
+    .replace(/\s+/g, '');
+  if (!normalized || !/^[\d.,]+$/.test(normalized)) {
     return 0;
   }
 
@@ -35,34 +55,36 @@ export function parseAmountInput(raw: string): number {
   const hasDot = normalized.includes('.');
 
   if (hasComma && hasDot) {
-    if (normalized.lastIndexOf(',') > normalized.lastIndexOf('.')) {
-      normalized = normalized.replace(/\./g, '').replace(',', '.');
+    const lastComma = normalized.lastIndexOf(',');
+    const lastDot = normalized.lastIndexOf('.');
+    if (lastComma > lastDot) {
+      const intPart = normalized.slice(0, lastComma);
+      const decPart = normalized.slice(lastComma + 1);
+      if (!/^\d{1,2}$/.test(decPart)) return 0;
+      if (!/^(?:\d+|\d{1,3}(?:\.\d{3})+)$/.test(intPart)) return 0;
+      normalized = `${intPart.replace(/\./g, '')}.${decPart}`;
     } else {
-      normalized = normalized.replace(/,/g, '');
+      const intPart = normalized.slice(0, lastDot);
+      const decPart = normalized.slice(lastDot + 1);
+      if (!/^\d{1,2}$/.test(decPart)) return 0;
+      if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(intPart)) return 0;
+      normalized = `${intPart.replace(/,/g, '')}.${decPart}`;
     }
   } else if (hasComma) {
-    const parts = normalized.split(',');
-    if (parts.length > 2) {
-      if (parts[0].length > 0 && parts.slice(1).every((p) => p.length === 3)) {
-        normalized = normalized.replace(/,/g, '');
-      } else {
-        return 0;
-      }
-    } else if (parts.length === 2 && parts[1].length === 3 && parts[0].length > 0) {
-      normalized = normalized.replace(',', '');
-    } else {
+    if (/^\d{1,3}(?:,\d{3})+$/.test(normalized)) {
+      normalized = normalized.replace(/,/g, '');
+    } else if (/^\d+,\d{1,2}$/.test(normalized)) {
       normalized = normalized.replace(',', '.');
+    } else {
+      return 0;
     }
   } else if (hasDot) {
-    const parts = normalized.split('.');
-    if (parts.length > 2) {
-      if (parts[0].length > 0 && parts.slice(1).every((p) => p.length === 3)) {
-        normalized = normalized.replace(/\./g, '');
-      } else {
-        return 0;
-      }
-    } else if (parts.length === 2 && parts[1].length === 3 && parts[0].length > 0) {
+    if (/^\d{1,3}(?:\.\d{3})+$/.test(normalized)) {
       normalized = normalized.replace(/\./g, '');
+    } else if (/^\d+\.\d{1,2}$/.test(normalized)) {
+      // Decimal estándar en formato internacional (ej. 49.99)
+    } else {
+      return 0;
     }
   }
 
@@ -70,7 +92,11 @@ export function parseAmountInput(raw: string): number {
   if (!Number.isFinite(parsed) || parsed <= 0) {
     return 0;
   }
-  return Math.round(parsed);
+  const rounded = Math.round(parsed);
+  if (!Number.isSafeInteger(rounded) || rounded <= 0 || rounded > MAX_SAFE_MONETARY_AMOUNT) {
+    return 0;
+  }
+  return rounded;
 }
 
 /**
@@ -83,7 +109,7 @@ export function isValidYmdDate(raw: string): boolean {
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  if (year < 1970 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) return false;
   const probe = new Date(Date.UTC(year, month - 1, day));
   return (
     probe.getUTCFullYear() === year &&
@@ -147,10 +173,12 @@ export function calculateLoanTotal(
   const base = Math.max(0, Number.isFinite(principal) ? principal : 0);
   const val = Math.max(0, Number.isFinite(rateOrFixed) ? rateOrFixed : 0);
   if (mode === 'porcentaje') {
-    return Math.round(base + (base * val) / 100);
+    const res = Math.round(base + (base * val) / 100);
+    return Number.isSafeInteger(res) ? res : Number.POSITIVE_INFINITY;
   }
   if (mode === 'fijo') {
-    return Math.round(base + val);
+    const res = Math.round(base + val);
+    return Number.isSafeInteger(res) ? res : Number.POSITIVE_INFINITY;
   }
   return Math.round(base);
 }

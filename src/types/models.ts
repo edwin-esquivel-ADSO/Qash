@@ -133,3 +133,15 @@ export interface SchemaMigrationRecord {
   version: number;
   applied_at: string;
 }
+
+export interface LocalAccountSummary {
+  id: string;
+  nombre: string;
+  email: string;
+  moneda: CurrencyCode;
+  tema: ThemeMode;
+  pin_habilitado: boolean;
+  biometria_habilitada: boolean;
+  created_at: string;
+  last_active_at: string;
+}

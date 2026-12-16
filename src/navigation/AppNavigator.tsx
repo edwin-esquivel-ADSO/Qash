@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useQash } from '../context/QashProvider';
+import { AccountSwitcherView } from '../modules/auth/AccountSwitcherView';
 import { PinLockOverlay } from '../modules/auth/PinLockOverlay';
 import { ProfileScreen } from '../modules/auth/ProfileScreen';
 import { DashboardScreen } from '../modules/dashboard/DashboardScreen';
@@ -39,20 +40,38 @@ const RIGHT_TABS: Array<{
 ];
 
 export const AppNavigator: React.FC = () => {
-  const { profile, hydrated, storageError, clearStorageError } = useQash();
+  const {
+    profile,
+    activeAccountId,
+    signOutAccount,
+    hydrated,
+    storageError,
+    clearStorageError,
+  } = useQash();
   const { colors, isDark } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
   const [activeTab, setActiveTab] = useState<RootTab>('dashboard');
   const [quickModalOpen, setQuickModalOpen] = useState(false);
   const [quickInitialType, setQuickInitialType] = useState<TransactionType>('gasto');
-  // Fail-closed: bloqueado por defecto hasta hidratar y desbloquear explícitamente si PIN está activo
-  const [unlockedThisSession, setUnlockedThisSession] = useState(false);
+  // Fail-closed: desbloqueado ligado explícitamente al ID de la cuenta autenticada
+  const [unlockedAccountId, setUnlockedAccountId] = useState<string | null>(null);
   const biometricPromptActiveRef = useRef(false);
+  const isUnlockedForCurrent = Boolean(activeAccountId && unlockedAccountId === profile.id);
+
+  useEffect(() => {
+    setActiveTab('dashboard');
+  }, [activeAccountId]);
+
+  useEffect(() => {
+    if (unlockedAccountId !== null && unlockedAccountId !== activeAccountId) {
+      setUnlockedAccountId(null);
+    }
+  }, [activeAccountId, unlockedAccountId]);
 
   useEffect(() => {
     if (!profile.pin_habilitado) {
-      setUnlockedThisSession(false);
+      setUnlockedAccountId(null);
     }
   }, [profile.pin_habilitado]);
 
@@ -63,7 +82,7 @@ export const AppNavigator: React.FC = () => {
         profile.pin_habilitado &&
         !biometricPromptActiveRef.current
       ) {
-        setUnlockedThisSession(false);
+        setUnlockedAccountId(null);
       }
     });
     return () => {
@@ -88,13 +107,31 @@ export const AppNavigator: React.FC = () => {
     );
   }
 
-  if (profile.pin_habilitado && !unlockedThisSession) {
+  if (!activeAccountId) {
+    return (
+      <SafeAreaView style={styles.outerSafeArea}>
+        <StatusBar style={isDark ? 'light' : 'dark'} />
+        <View style={styles.webShell}>
+          <AccountSwitcherView />
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (profile.pin_habilitado && !isUnlockedForCurrent) {
     return (
       <SafeAreaView style={styles.outerSafeArea}>
         <StatusBar style={isDark ? 'light' : 'dark'} />
         <PinLockOverlay
+          key={profile.id}
+          userId={profile.id}
+          userName={profile.nombre}
           biometriaEnabled={profile.biometria_habilitada}
-          onUnlock={() => setUnlockedThisSession(true)}
+          onUnlock={() => setUnlockedAccountId(profile.id)}
+          onSwitchAccount={() => {
+            setUnlockedAccountId(null);
+            void signOutAccount();
+          }}
           onBiometricPromptStateChange={(active) => {
             biometricPromptActiveRef.current = active;
           }}
@@ -149,8 +186,8 @@ export const AppNavigator: React.FC = () => {
           {activeTab === 'savings' && <SavingsScreen />}
           {activeTab === 'profile' && (
             <ProfileScreen
-              onLockNow={() => setUnlockedThisSession(false)}
-              onPinConfigured={() => setUnlockedThisSession(true)}
+              onLockNow={() => setUnlockedAccountId(null)}
+              onPinConfigured={() => setUnlockedAccountId(profile.id)}
             />
           )}
         </View>

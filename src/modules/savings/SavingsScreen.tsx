@@ -126,32 +126,35 @@ export const SavingsScreen: React.FC = () => {
         return;
       }
       const initialCheck = parseAmountInput(inicialRaw);
-      if (initialCheck <= 0 && inicialRaw.trim() !== '0') {
+      const isZeroInitial = /^0+(?:[.,]0+)?$/.test(inicialRaw.trim());
+      if (initialCheck <= 0 && !isZeroInitial) {
         setGoalError('Ingresa un aporte inicial numérico válido.');
         return;
       }
     }
     const initial = inicialRaw.trim() ? parseAmountInput(inicialRaw) : 0;
-    if (initial > summary.saldo_disponible) {
-      setGoalError('El aporte inicial supera tu saldo disponible actual.');
-      return;
-    }
     if (fechaLimite.trim() && !isValidYmdDate(fechaLimite.trim())) {
       setGoalError('Fecha límite inválida. Usa formato YYYY-MM-DD (ej. 2027-06-01).');
       return;
     }
-    addSavingsGoal({
-      titulo,
-      monto_objetivo: target,
-      monto_actual: initial,
-      fecha_limite: fechaLimite.trim() || undefined,
-    });
-    setTitulo('');
-    setObjetivoRaw('');
-    setInicialRaw('');
-    setFechaLimite('');
-    setGoalError(null);
-    setGoalModalOpen(false);
+    try {
+      addSavingsGoal({
+        titulo,
+        monto_objetivo: target,
+        monto_actual: initial,
+        fecha_limite: fechaLimite.trim() || undefined,
+      });
+      setTitulo('');
+      setObjetivoRaw('');
+      setInicialRaw('');
+      setFechaLimite('');
+      setGoalError(null);
+      setGoalModalOpen(false);
+    } catch (error) {
+      setGoalError(
+        error instanceof Error ? error.message : 'No se pudo crear la meta de ahorro.',
+      );
+    }
   };
 
   const handleContribute = () => {
@@ -284,6 +287,7 @@ export const SavingsScreen: React.FC = () => {
                 placeholder="Otro % (ej. 25)"
                 placeholderTextColor={colors.textMuted}
                 keyboardType="numeric"
+                maxLength={6}
                 style={[styles.input, styles.customRuleInput]}
                 testID="savings-custom-pct-input"
               />
@@ -306,6 +310,7 @@ export const SavingsScreen: React.FC = () => {
               placeholder="Monto fijo (ej. 100000)"
               placeholderTextColor={colors.textMuted}
               keyboardType="numeric"
+              maxLength={18}
               style={[styles.input, styles.customRuleInput]}
               testID="savings-custom-fixed-input"
             />
@@ -427,6 +432,7 @@ export const SavingsScreen: React.FC = () => {
               }}
               placeholder="Ej. Fondo de emergencia, Moto..."
               placeholderTextColor={colors.textMuted}
+              maxLength={80}
               style={styles.input}
               testID="goal-title-input"
             />
@@ -439,6 +445,7 @@ export const SavingsScreen: React.FC = () => {
               placeholder="Monto objetivo (ej. 1000000)"
               placeholderTextColor={colors.textMuted}
               keyboardType="numeric"
+              maxLength={18}
               style={styles.input}
               testID="goal-target-input"
             />
@@ -451,6 +458,7 @@ export const SavingsScreen: React.FC = () => {
               placeholder="Aporte inicial opcional (ej. 50000)"
               placeholderTextColor={colors.textMuted}
               keyboardType="numeric"
+              maxLength={18}
               style={styles.input}
             />
             <TextInput
@@ -461,6 +469,7 @@ export const SavingsScreen: React.FC = () => {
               }}
               placeholder="Fecha límite opcional (YYYY-MM-DD)"
               placeholderTextColor={colors.textMuted}
+              maxLength={16}
               style={styles.input}
               testID="goal-date-input"
             />
@@ -494,7 +503,7 @@ export const SavingsScreen: React.FC = () => {
           <View style={styles.dialog}>
             <Text style={styles.cardTitle}>Aportar a {contributeTarget?.titulo}</Text>
             <Text style={styles.subtitle}>
-              Se trasladará desde tu saldo disponible hacia esta meta.
+              Se trasladará desde tu reserva libre o saldo disponible hacia esta meta.
             </Text>
             <TextInput
               value={aporteRaw}
@@ -505,6 +514,7 @@ export const SavingsScreen: React.FC = () => {
               placeholder="Monto a aportar"
               placeholderTextColor={colors.textMuted}
               keyboardType="numeric"
+              maxLength={18}
               style={styles.input}
               testID="goal-contribute-input"
             />

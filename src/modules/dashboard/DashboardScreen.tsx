@@ -35,6 +35,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   const { colors, isDark, toggleTheme } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
+  const [selectedNotifId, setSelectedNotifId] = useState<string | null>(null);
   const [selectedNotifCategory, setSelectedNotifCategory] = useState<string>('cat-food');
 
   const breakdown = useMemo(
@@ -55,7 +56,12 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     [categories],
   );
 
-  const firstPending = pendingNotifications[0];
+  const firstPending =
+    pendingNotifications.find((n) => n.id === selectedNotifId) ?? pendingNotifications[0];
+  const otherPending = useMemo(
+    () => (firstPending ? pendingNotifications.filter((n) => n.id !== firstPending.id) : []),
+    [pendingNotifications, firstPending],
+  );
   const pendingCategories = useMemo(
     () => categories.filter((c) => c.tipo === (firstPending?.tipo ?? 'gasto')),
     [categories, firstPending?.tipo],
@@ -247,6 +253,27 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 testID="confirm-notification-btn"
               />
             </View>
+            {otherPending.length > 0 && (
+              <View style={styles.otherNotifList}>
+                <Text style={styles.otherNotifLabel}>En espera ({otherPending.length}):</Text>
+                {otherPending.slice(0, 3).map((item) => (
+                  <Pressable
+                    key={item.id}
+                    onPress={() => setSelectedNotifId(item.id)}
+                    style={styles.otherNotifRow}
+                    testID={`select-pending-notif-${item.id}`}
+                  >
+                    <Text style={styles.otherNotifText} numberOfLines={1}>
+                      {item.app_origen.toUpperCase()} · {item.comercio_o_contacto ?? item.texto_original}
+                    </Text>
+                    <Text style={styles.otherNotifAmount}>
+                      {item.tipo === 'gasto' ? '-' : '+'}
+                      {formatCurrency(item.monto, profile.moneda)}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            )}
           </QashCard>
         ) : (
           <QashCard style={styles.notifEmptyCard}>
@@ -536,6 +563,38 @@ const createStyles = (colors: ThemeColors) =>
     notifConfirmBtn: {
       flex: 1,
       paddingHorizontal: spacing.md,
+    },
+    otherNotifList: {
+      marginTop: spacing.xs,
+      paddingTop: spacing.sm,
+      borderTopWidth: 1,
+      borderTopColor: colors.borderSoft,
+      gap: spacing.xs,
+    },
+    otherNotifLabel: {
+      ...typography.micro,
+      color: colors.textMuted,
+      textTransform: 'uppercase',
+    },
+    otherNotifRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+      paddingVertical: 6,
+      paddingHorizontal: spacing.sm,
+      borderRadius: radii.sm,
+      backgroundColor: colors.surfaceMuted,
+    },
+    otherNotifText: {
+      ...typography.caption,
+      color: colors.textPrimary,
+      flex: 1,
+    },
+    otherNotifAmount: {
+      ...typography.caption,
+      color: colors.accent,
+      fontWeight: '700',
     },
     simLink: {
       ...typography.caption,
