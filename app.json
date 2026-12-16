@@ -39,7 +39,8 @@
           "faceIDPermission": "Permitir a Qash usar Face ID para proteger el acceso a tus finanzas."
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      "./src/services/notifications/withQashNotificationListener"
     ]
   }
 }

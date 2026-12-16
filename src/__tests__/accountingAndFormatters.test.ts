@@ -183,7 +183,7 @@ describe('Motor contable, filtros de fechas y seguridad PIN', () => {
 
     const hash1 = await hashPinWithSalt('5839');
     const hash2 = await hashPinWithSalt('5839');
-    expect(hash1).toMatch(/^sha256\$[0-9a-f]+\$[0-9a-f]+$/);
+    expect(hash1).toMatch(/^pbkdf2_sha256\$10000\$[0-9a-f]+\$[0-9a-f]+$/);
     expect(hash1).not.toBe(hash2); // sal única por hash
     expect(await verifyPinAgainstHash('5839', hash1)).toBe(true);
     expect(await verifyPinAgainstHash('1234', hash1)).toBe(false);

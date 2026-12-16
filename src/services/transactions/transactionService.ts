@@ -1,4 +1,9 @@
-import { DEFAULT_USER_ID, type IQashDatabase, type SQLiteBindValue } from '../../database';
+import {
+  assertVisibleCategoryForUser,
+  DEFAULT_USER_ID,
+  type IQashDatabase,
+  type SQLiteBindValue,
+} from '../../database';
 import type {
   Transaction,
   TransactionOrigin,
@@ -221,10 +226,17 @@ function mapRowToTransaction(row: TransactionRow): Transaction {
   };
 }
 
+function assertPlainObject(value: unknown, label: string): void {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`El campo ${label} debe ser un objeto válido.`);
+  }
+}
+
 function buildWhereClause(options: TransactionQueryOptions): {
   whereSql: string;
   params: SQLiteBindValue[];
 } {
+  assertPlainObject(options, 'options');
   const usuarioId =
     options.usuario_id === undefined
       ? DEFAULT_USER_ID
@@ -282,23 +294,19 @@ function buildWhereClause(options: TransactionQueryOptions): {
 export class TransactionService implements ITransactionService {
   constructor(private readonly db: IQashDatabase) {}
 
-  private async assertValidCategory(categoriaId: string, expectedType: TransactionType): Promise<void> {
-    const cat = await this.db.getFirstAsync<{ id: string; tipo: TransactionType }>(
-      'SELECT id, tipo FROM categorias WHERE id = ?',
-      [categoriaId],
-    );
-    if (!cat) {
-      throw new Error('La categoría indicada no existe.');
-    }
-    if (cat.tipo !== expectedType) {
-      throw new Error('La categoría no coincide con el tipo de transacción.');
-    }
+  private async assertValidCategory(
+    categoriaId: string,
+    expectedType: TransactionType,
+    usuarioId: string,
+  ): Promise<void> {
+    await assertVisibleCategoryForUser(this.db, categoriaId, expectedType, usuarioId);
   }
 
   async create(
     input: CreateTransactionInput,
     usuarioId: string = DEFAULT_USER_ID,
   ): Promise<Transaction> {
+    assertPlainObject(input, 'input');
     const safeUsuarioId = assertNonEmptyString(usuarioId, 'usuario_id');
     const monto = normalizePositiveAmount(input.monto);
     const tipo = input.tipo;
@@ -312,8 +320,6 @@ export class TransactionService implements ITransactionService {
     }
 
     const categoriaId = assertNonEmptyString(input.categoria_id, 'categoria_id');
-    await this.assertValidCategory(categoriaId, tipo);
-
     const fechaRegistro = normalizeIsoTimestamp(input.fecha_registro, true);
     const descripcion =
       normalizeOptionalText(input.descripcion, 'descripcion', MAX_DESC_LENGTH) ??
@@ -322,24 +328,27 @@ export class TransactionService implements ITransactionService {
     const ahorroAsignado = normalizeSavingsAllocation(tipo, monto, input.ahorro_asignado, true);
     const id = generateTransactionId();
 
-    await this.db.runAsync(
-      `INSERT INTO transacciones (
-        id, usuario_id, categoria_id, monto, tipo, descripcion,
-        ubicacion, fecha_registro, origen, ahorro_asignado
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        id,
-        safeUsuarioId,
-        categoriaId,
-        monto,
-        tipo,
-        descripcion,
-        ubicacion ?? null,
-        fechaRegistro,
-        origen,
-        ahorroAsignado ?? null,
-      ],
-    );
+    await this.db.withTransactionAsync(async () => {
+      await this.assertValidCategory(categoriaId, tipo, safeUsuarioId);
+      await this.db.runAsync(
+        `INSERT INTO transacciones (
+          id, usuario_id, categoria_id, monto, tipo, descripcion,
+          ubicacion, fecha_registro, origen, ahorro_asignado
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          safeUsuarioId,
+          categoriaId,
+          monto,
+          tipo,
+          descripcion,
+          ubicacion ?? null,
+          fechaRegistro,
+          origen,
+          ahorroAsignado ?? null,
+        ],
+      );
+    });
 
     return {
       id,
@@ -408,6 +417,7 @@ export class TransactionService implements ITransactionService {
     patch: UpdateTransactionInput,
     usuarioId: string = DEFAULT_USER_ID,
   ): Promise<Transaction | null> {
+    assertPlainObject(patch, 'patch');
     const safeId = assertNonEmptyString(id, 'id');
     const safeUsuarioId = assertNonEmptyString(usuarioId, 'usuario_id');
     let updated: Transaction | null = null;
@@ -429,7 +439,7 @@ export class TransactionService implements ITransactionService {
         patch.categoria_id !== undefined
           ? assertNonEmptyString(patch.categoria_id, 'categoria_id')
           : existing.categoria_id;
-      await this.assertValidCategory(nextCategoriaId, nextTipo);
+      await this.assertValidCategory(nextCategoriaId, nextTipo, safeUsuarioId);
 
       const nextOrigen = patch.origen ?? existing.origen;
       if (nextOrigen !== 'manual' && nextOrigen !== 'notificacion') {
