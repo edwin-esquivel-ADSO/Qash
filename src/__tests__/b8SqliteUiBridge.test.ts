@@ -366,6 +366,20 @@ describe('[B8] Integración SQLite, Bandeja de Notificaciones 1-Toque y Checklis
     expect(pluginSrc).toContain('FLAG_SECURE');
     expect(pluginSrc).toContain('usesCleartextTraffic');
     expect(pluginSrc).toContain('qash_data_extraction_rules');
+    expect(pluginSrc).toContain('android.enableMinifyInReleaseBuilds');
+    expect(pluginSrc).toContain('android.enableShrinkResourcesInReleaseBuilds');
+    expect(pluginSrc).toContain('minifyEnabled true');
+
+    const easJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'eas.json'), 'utf8')) as {
+      build?: {
+        preview?: { android?: { buildType?: string } };
+        production?: { android?: { buildType?: string }; autoIncrement?: boolean };
+      };
+    };
+    expect(easJson.build?.preview?.android?.buildType).toBe('apk');
+    expect(easJson.build?.production?.android?.buildType).toBe('app-bundle');
+    expect(easJson.build?.production?.autoIncrement).toBe(true);
+    expect(fs.existsSync(path.join(rootDir, 'docs/PRIVACY_POLICY.md'))).toBe(true);
 
     const nativeFiles = [
       'QashNotificationEventBus.kt',

@@ -4,7 +4,9 @@ const {
   CodeGenerator,
   createRunOncePlugin,
   withAndroidManifest,
+  withAppBuildGradle,
   withDangerousMod,
+  withGradleProperties,
   withMainActivity,
   withMainApplication,
 } = require('@expo/config-plugins');
@@ -240,11 +242,62 @@ function copyNativeSourcesToAndroidProject(srcDir, platformRoot) {
     DATA_EXTRACTION_RULES_XML,
     'utf8',
   );
+
+  const proguardPath = path.join(platformRoot, 'app', 'proguard-rules.pro');
+  if (fs.existsSync(proguardPath)) {
+    const existingProguard = fs.readFileSync(proguardPath, 'utf8');
+    if (!existingProguard.includes('com.adso.qash.notifications')) {
+      fs.writeFileSync(
+        proguardPath,
+        `${existingProguard.trimEnd()}\n\n# Mantener bridge nativo Qash para metodos @ReactMethod y NotificationListenerService\n-keep class com.adso.qash.notifications.** { *; }\n`,
+        'utf8',
+      );
+    }
+  }
+}
+
+function applyR8Properties(properties) {
+  const upsert = (key, value) => {
+    const existing = properties.find((item) => item.type === 'property' && item.key === key);
+    if (existing) {
+      existing.value = value;
+    } else {
+      properties.push({ type: 'property', key, value });
+    }
+  };
+  upsert('android.enableMinifyInReleaseBuilds', 'true');
+  upsert('android.enableShrinkResourcesInReleaseBuilds', 'true');
+  upsert('android.enablePngCrunchInReleaseBuilds', 'true');
+  return properties;
+}
+
+function applyR8ReleaseBuildGradle(contents) {
+  let updated = contents;
+  if (/minifyEnabled\s+enableMinifyInReleaseBuilds/.test(updated)) {
+    updated = updated.replace(/minifyEnabled\s+enableMinifyInReleaseBuilds/g, 'minifyEnabled true');
+  }
+  if (/shrinkResources\s+enableShrinkResources\.toBoolean\(\)/.test(updated)) {
+    updated = updated.replace(
+      /shrinkResources\s+enableShrinkResources\.toBoolean\(\)/g,
+      'shrinkResources true',
+    );
+  }
+  return updated;
 }
 
 const withQashNotificationListener = (config) => {
   config = withAndroidManifest(config, (cfg) => {
     cfg.modResults = applyNotificationServiceToManifest(cfg.modResults);
+    return cfg;
+  });
+
+  config = withGradleProperties(config, (cfg) => {
+    cfg.modResults = applyR8Properties(cfg.modResults);
+    return cfg;
+  });
+
+  config = withAppBuildGradle(config, (cfg) => {
+    cfg.modResults.contents = applyR8ReleaseBuildGradle(cfg.modResults.contents);
     return cfg;
   });
 

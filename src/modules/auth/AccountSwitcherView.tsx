@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Image,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -90,6 +91,7 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
   const [showRecSecret, setShowRecSecret] = useState(false);
   const [showRecConfirm, setShowRecConfirm] = useState(false);
   const [recError, setRecError] = useState<string | null>(null);
+  const [privacyPolicyOpen, setPrivacyPolicyOpen] = useState(false);
 
   const regSecret = authMethod === 'pin' ? regPinSecret : regPassSecret;
   const regConfirm = authMethod === 'pin' ? regPinConfirm : regPassConfirm;
@@ -1084,9 +1086,57 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
                 )}
               </>
             )}
+            <Pressable
+              onPress={() => setPrivacyPolicyOpen(true)}
+              style={styles.privacyLinkRow}
+              accessibilityLabel="Ver política de privacidad local de Qash"
+              testID="auth-privacy-policy-btn"
+            >
+              <Ionicons name="shield-checkmark-outline" size={14} color={colors.textSecondary} />
+              <Text style={styles.privacyLinkText}>
+                Política de Privacidad y Seguridad Local (privacy-policy)
+              </Text>
+            </Pressable>
           </QashCard>
         </View>
       </View>
+
+      <Modal
+        visible={privacyPolicyOpen}
+        animationType="fade"
+        transparent
+        accessibilityViewIsModal
+        onRequestClose={() => setPrivacyPolicyOpen(false)}
+      >
+        <View style={styles.privacyBackdrop}>
+          <View style={styles.privacyDialog} accessibilityViewIsModal>
+            <Text style={styles.cardHeading}>Política de Privacidad de Qash</Text>
+            <ScrollView style={{ maxHeight: 340 }} contentContainerStyle={{ gap: 8 }}>
+              <Text style={styles.helperText}>
+                1. 100% Local-First: Tus ingresos, gastos, ahorros, préstamos y cuentas viven
+                exclusivamente en este dispositivo, aislados por usuario. Qash no envía tus datos a
+                servidores externos, analíticas ni anuncios.
+              </Text>
+              <Text style={styles.helperText}>
+                2. Credenciales y Biometría: Tu PIN o contraseña segura y llave de recuperación se
+                guardan únicamente con hash PBKDF2-HMAC-SHA256 + sal única en almacenamiento seguro
+                del dispositivo, con bloqueo progresivo tras 5 intentos fallidos. La huella o rostro
+                usa únicamente el sensor nativo del sistema operativo.
+              </Text>
+              <Text style={styles.helperText}>
+                3. Alertas Bancarias (Opcional en Android): Si la activas, solo interpreta en el
+                propio teléfono notificaciones de Nequi, Daviplata o Bancolombia, ignorando OTPs y
+                mensajes ajenos.
+              </Text>
+              <Text style={styles.helperText}>
+                4. Eliminación Total: Puedes exportar tu respaldo (PDF, JSON, CSV) o eliminar tu
+                cuenta y sus registros en cualquier momento desde Perfil.
+              </Text>
+            </ScrollView>
+            <PrimaryButton label="Entendido" onPress={() => setPrivacyPolicyOpen(false)} />
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 };
@@ -1455,5 +1505,34 @@ const createStyles = (colors: ThemeColors, isWide: boolean) =>
       ...typography.caption,
       color: colors.income,
       fontWeight: '600',
+    },
+    privacyLinkRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      paddingTop: spacing.xs,
+    },
+    privacyLinkText: {
+      ...typography.micro,
+      color: colors.textSecondary,
+      textDecorationLine: 'underline',
+    },
+    privacyBackdrop: {
+      flex: 1,
+      backgroundColor: colors.backdrop,
+      justifyContent: 'center',
+      padding: spacing.xl,
+    },
+    privacyDialog: {
+      backgroundColor: colors.surface,
+      borderRadius: radii.xl,
+      padding: spacing.xl,
+      gap: spacing.md,
+      borderWidth: 1,
+      borderColor: colors.border,
+      maxWidth: 460,
+      width: '100%',
+      alignSelf: 'center',
     },
   });

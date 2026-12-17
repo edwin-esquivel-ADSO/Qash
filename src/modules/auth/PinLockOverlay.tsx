@@ -48,6 +48,7 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
   const [checking, setChecking] = useState(false);
   const [biometricLabel, setBiometricLabel] = useState('Usar Huella / Rostro');
   const mountedRef = useRef(true);
+  const autoBiometricTriedRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -234,6 +235,24 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
       }
     }
   };
+
+  useEffect(() => {
+    if (
+      Platform.OS === 'web' ||
+      !biometriaEnabled ||
+      !stateLoaded ||
+      checking ||
+      failedAttempts > 0 ||
+      lockedUntil > Date.now() ||
+      autoBiometricTriedRef.current
+    ) {
+      return;
+    }
+    autoBiometricTriedRef.current = true;
+    void handleBiometric();
+    // Intenta biometría fuerte una sola vez al abrir bloqueo móvil si no hay fallos previos activos
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [biometriaEnabled, failedAttempts, lockedUntil, stateLoaded, userId]);
 
   return (
     <View style={styles.container}>

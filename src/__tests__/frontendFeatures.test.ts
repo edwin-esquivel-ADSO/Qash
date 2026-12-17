@@ -10,10 +10,12 @@ import {
 import { stripImageMetadata } from '../utils/avatarHelper';
 import { filterSnapshotForExport, generateQashPdfReport } from '../utils/pdfExport';
 import {
+  createExpiringVerificationChallenge,
   evaluatePasswordStrength,
   hashPinWithSalt,
   validateNewPin,
   validateStrongPassword,
+  verifyExpiringVerificationChallenge,
 } from '../utils/pinSecurity';
 
 describe('Validaciones frontend, fortaleza PBKDF2 y generación PDF por período', () => {
@@ -26,6 +28,7 @@ describe('Validaciones frontend, fortaleza PBKDF2 y generación PDF por período
     expect(validateTrustedIdentityEmail('alguien@outlook.com').valid).toBe(true);
 
     expect(validateTrustedIdentityEmail('prueba@correo.com').valid).toBe(false);
+    expect(validateTrustedIdentityEmail('prueba@example.com').valid).toBe(false);
     expect(validateTrustedIdentityEmail('anonimo@yopmail.com').valid).toBe(false);
     expect(validateTrustedIdentityEmail('ab@gmail.com').valid).toBe(false);
     expect(validateTrustedIdentityEmail('sin-arroba').valid).toBe(false);
@@ -199,5 +202,46 @@ describe('Validaciones frontend, fortaleza PBKDF2 y generación PDF por período
       snap.categories,
     );
     expect(byAmount.some((tx) => tx.id === firstTx.id)).toBe(true);
+  });
+
+  test('código temporal de verificación caduca en minutos, funciona 1 sola vez y se bloquea tras 5 intentos', async () => {
+    let fakeNow = 1_700_000_000_000;
+    const { code, challenge } = await createExpiringVerificationChallenge(5 * 60 * 1000, () => fakeNow);
+    expect(code).toMatch(/^\d{6}$/);
+    expect(challenge.codeHash).toMatch(/^pbkdf2_sha256\$10000\$/);
+    expect(challenge.codeHash).not.toContain(code);
+
+    // Uso válido único: funciona la primera vez y se invalida inmediatamente después
+    const firstOk = await verifyExpiringVerificationChallenge(challenge, code, () => fakeNow);
+    expect(firstOk.ok).toBe(true);
+    expect(firstOk.nextChallenge.used).toBe(true);
+
+    const replayAttempt = await verifyExpiringVerificationChallenge(
+      firstOk.nextChallenge,
+      code,
+      () => fakeNow + 1000,
+    );
+    expect(replayAttempt.ok).toBe(false);
+    expect(replayAttempt.error).toMatch(/ya fue utilizado/i);
+
+    // Caducidad por tiempo (> 5 minutos)
+    const expiredAttempt = await verifyExpiringVerificationChallenge(
+      challenge,
+      code,
+      () => fakeNow + 6 * 60 * 1000,
+    );
+    expect(expiredAttempt.ok).toBe(false);
+    expect(expiredAttempt.error).toMatch(/expiró/i);
+
+    // Bloqueo tras 5 intentos fallidos incluso con código correcto en el 6to intento
+    let state = (await createExpiringVerificationChallenge(5 * 60 * 1000, () => fakeNow)).challenge;
+    for (let i = 0; i < 5; i += 1) {
+      const fail = await verifyExpiringVerificationChallenge(state, '000000', () => fakeNow + i * 1000);
+      expect(fail.ok).toBe(false);
+      state = fail.nextChallenge;
+    }
+    expect(state.used).toBe(true);
+    const lockedRes = await verifyExpiringVerificationChallenge(state, code, () => fakeNow + 10_000);
+    expect(lockedRes.ok).toBe(false);
   });
 });

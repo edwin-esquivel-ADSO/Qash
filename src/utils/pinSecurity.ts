@@ -758,3 +758,117 @@ export async function recordPinFailureAttempt(
     };
   });
 }
+
+export const VERIFICATION_CODE_TTL_MS = 5 * 60 * 1000;
+export const MAX_VERIFICATION_CODE_ATTEMPTS = 5;
+
+export interface ExpiringVerificationChallenge {
+  id: string;
+  codeHash: string;
+  expiresAt: number;
+  attempts: number;
+  maxAttempts: number;
+  used: boolean;
+}
+
+/**
+ * Genera un código temporal criptográfico de 6 dígitos con caducidad en minutos,
+ * almacenamiento exclusivo mediante hash PBKDF2-HMAC-SHA256, límite de intentos
+ * y uso único estricto.
+ */
+export async function createExpiringVerificationChallenge(
+  ttlMs: number = VERIFICATION_CODE_TTL_MS,
+  nowMs: () => number = () => Date.now(),
+): Promise<{ code: string; challenge: ExpiringVerificationChallenge }> {
+  const randomBytes = await Crypto.getRandomBytesAsync(4);
+  const num =
+    ((randomBytes[0] << 24) |
+      (randomBytes[1] << 16) |
+      (randomBytes[2] << 8) |
+      randomBytes[3]) >>>
+    0;
+  const code = String(num % 1_000_000).padStart(6, '0');
+  const codeHash = await hashPinWithSalt(code);
+  const idHex = await bytesToHex(await Crypto.getRandomBytesAsync(8));
+  const boundedTtl = Math.max(60_000, Math.min(15 * 60 * 1000, Math.trunc(ttlMs)));
+
+  return {
+    code,
+    challenge: {
+      id: `vc_${idHex}`,
+      codeHash,
+      expiresAt: nowMs() + boundedTtl,
+      attempts: 0,
+      maxAttempts: MAX_VERIFICATION_CODE_ATTEMPTS,
+      used: false,
+    },
+  };
+}
+
+/**
+ * Verifica un código temporal contra su desafío hash fail-closed:
+ * - Inválido si ya fue usado (1 solo uso).
+ * - Inválido si excedió intentos máximos (bloqueado).
+ * - Inválido si expiró el TTL.
+ * - Marca `used = true` inmediatamente cuando coincide.
+ */
+export async function verifyExpiringVerificationChallenge(
+  challenge: ExpiringVerificationChallenge,
+  rawCode: string,
+  nowMs: () => number = () => Date.now(),
+): Promise<{
+  ok: boolean;
+  nextChallenge: ExpiringVerificationChallenge;
+  error?: string;
+}> {
+  if (challenge.used) {
+    return {
+      ok: false,
+      nextChallenge: challenge,
+      error: 'Este código de verificación ya fue utilizado. Solicita uno nuevo.',
+    };
+  }
+  if (challenge.attempts >= challenge.maxAttempts) {
+    return {
+      ok: false,
+      nextChallenge: challenge,
+      error: 'Código bloqueado por exceso de intentos fallidos. Solicita uno nuevo.',
+    };
+  }
+  if (nowMs() > challenge.expiresAt) {
+    return {
+      ok: false,
+      nextChallenge: { ...challenge, used: true },
+      error: 'El código de verificación expiró. Solicita uno nuevo.',
+    };
+  }
+
+  const clean = typeof rawCode === 'string' ? rawCode.trim() : '';
+  const nextAttempts = challenge.attempts + 1;
+  const matched = /^\d{6}$/.test(clean) && (await verifyPinAgainstHash(clean, challenge.codeHash));
+
+  if (matched) {
+    return {
+      ok: true,
+      nextChallenge: {
+        ...challenge,
+        attempts: nextAttempts,
+        used: true,
+      },
+    };
+  }
+
+  const lockedNow = nextAttempts >= challenge.maxAttempts;
+  return {
+    ok: false,
+    nextChallenge: {
+      ...challenge,
+      attempts: nextAttempts,
+      used: lockedNow,
+    },
+    error: lockedNow
+      ? 'Código bloqueado por demasiados intentos fallidos. Solicita uno nuevo.'
+      : `Código incorrecto (${nextAttempts}/${challenge.maxAttempts}).`,
+  };
+}
+

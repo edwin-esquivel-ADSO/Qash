@@ -19,6 +19,7 @@
     ],
     "android": {
       "package": "com.adso.qash",
+      "versionCode": 1,
       "allowBackup": false,
       "blockedPermissions": [
         "android.permission.CAMERA",
@@ -34,6 +35,25 @@
       "adaptiveIcon": {
         "foregroundImage": "./src/assets/logos/qash-adaptive-icon.png",
         "backgroundColor": "#0B1220"
+      }
+    },
+    "ios": {
+      "bundleIdentifier": "com.adso.qash",
+      "privacyManifests": {
+        "NSPrivacyAccessedAPITypes": [
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryUserDefaults",
+            "NSPrivacyAccessedAPITypeReasons": ["CA92.1"]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryFileTimestamp",
+            "NSPrivacyAccessedAPITypeReasons": ["C617.1"]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryDiskSpace",
+            "NSPrivacyAccessedAPITypeReasons": ["E174.1"]
+          }
+        ]
       }
     },
     "web": {
