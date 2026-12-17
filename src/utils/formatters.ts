@@ -6,6 +6,8 @@ import type {
   Transaction,
 } from '../types/models';
 
+export const MAX_SAFE_MONETARY_AMOUNT = 1_000_000_000_000;
+
 const CURRENCY_CONFIG: Record<CurrencyCode, { symbol: string; locale: string }> = {
   COP: { symbol: '$', locale: 'es-CO' },
   USD: { symbol: 'US$', locale: 'en-US' },
@@ -15,19 +17,37 @@ const CURRENCY_CONFIG: Record<CurrencyCode, { symbol: string; locale: string }> 
 export function formatCurrency(amount: number, currency: CurrencyCode = 'COP'): string {
   const safe = Number.isFinite(amount) ? amount : 0;
   const { symbol } = CURRENCY_CONFIG[currency] ?? CURRENCY_CONFIG.COP;
-  const absFormatted = Math.round(Math.abs(safe))
-    .toString()
-    .replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  const abs = Math.abs(safe);
+  let digits: string;
+  if (abs < 1e15) {
+    digits = String(Math.round(abs));
+  } else if (typeof BigInt === 'function') {
+    try {
+      digits = BigInt(Math.trunc(abs)).toString();
+    } catch {
+      digits = String(MAX_SAFE_MONETARY_AMOUNT);
+    }
+  } else {
+    digits = String(MAX_SAFE_MONETARY_AMOUNT);
+  }
+  const absFormatted = digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
   return safe < 0 ? `-${symbol}${absFormatted}` : `${symbol}${absFormatted}`;
 }
 
 export function parseAmountInput(raw: string): number {
+  if (typeof raw !== 'string') {
+    return 0;
+  }
   const trimmed = raw.trim();
   if (!trimmed || trimmed.includes('-')) {
     return 0;
   }
-  let normalized = trimmed.replace(/[^\d.,]/g, '');
-  if (!normalized) {
+
+  let normalized = trimmed
+    .replace(/^(?:us\$|cop|usd|eur|\$|€)\s*/i, '')
+    .replace(/\s*(?:cop|usd|eur)\s*$/i, '')
+    .replace(/\s+/g, '');
+  if (!normalized || !/^[\d.,]+$/.test(normalized)) {
     return 0;
   }
 
@@ -35,34 +55,36 @@ export function parseAmountInput(raw: string): number {
   const hasDot = normalized.includes('.');
 
   if (hasComma && hasDot) {
-    if (normalized.lastIndexOf(',') > normalized.lastIndexOf('.')) {
-      normalized = normalized.replace(/\./g, '').replace(',', '.');
+    const lastComma = normalized.lastIndexOf(',');
+    const lastDot = normalized.lastIndexOf('.');
+    if (lastComma > lastDot) {
+      const intPart = normalized.slice(0, lastComma);
+      const decPart = normalized.slice(lastComma + 1);
+      if (!/^\d{1,2}$/.test(decPart)) return 0;
+      if (!/^(?:\d+|\d{1,3}(?:\.\d{3})+)$/.test(intPart)) return 0;
+      normalized = `${intPart.replace(/\./g, '')}.${decPart}`;
     } else {
-      normalized = normalized.replace(/,/g, '');
+      const intPart = normalized.slice(0, lastDot);
+      const decPart = normalized.slice(lastDot + 1);
+      if (!/^\d{1,2}$/.test(decPart)) return 0;
+      if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(intPart)) return 0;
+      normalized = `${intPart.replace(/,/g, '')}.${decPart}`;
     }
   } else if (hasComma) {
-    const parts = normalized.split(',');
-    if (parts.length > 2) {
-      if (parts[0].length > 0 && parts.slice(1).every((p) => p.length === 3)) {
-        normalized = normalized.replace(/,/g, '');
-      } else {
-        return 0;
-      }
-    } else if (parts.length === 2 && parts[1].length === 3 && parts[0].length > 0) {
-      normalized = normalized.replace(',', '');
-    } else {
+    if (/^\d{1,3}(?:,\d{3})+$/.test(normalized)) {
+      normalized = normalized.replace(/,/g, '');
+    } else if (/^\d+,\d{1,2}$/.test(normalized)) {
       normalized = normalized.replace(',', '.');
+    } else {
+      return 0;
     }
   } else if (hasDot) {
-    const parts = normalized.split('.');
-    if (parts.length > 2) {
-      if (parts[0].length > 0 && parts.slice(1).every((p) => p.length === 3)) {
-        normalized = normalized.replace(/\./g, '');
-      } else {
-        return 0;
-      }
-    } else if (parts.length === 2 && parts[1].length === 3 && parts[0].length > 0) {
+    if (/^\d{1,3}(?:\.\d{3})+$/.test(normalized)) {
       normalized = normalized.replace(/\./g, '');
+    } else if (/^\d+\.\d{1,2}$/.test(normalized)) {
+      // Decimal estándar en formato internacional (ej. 49.99)
+    } else {
+      return 0;
     }
   }
 
@@ -70,12 +92,83 @@ export function parseAmountInput(raw: string): number {
   if (!Number.isFinite(parsed) || parsed <= 0) {
     return 0;
   }
-  return Math.round(parsed);
+  const rounded = Math.round(parsed);
+  if (!Number.isSafeInteger(rounded) || rounded <= 0 || rounded > MAX_SAFE_MONETARY_AMOUNT) {
+    return 0;
+  }
+  return rounded;
 }
 
 /**
  * Valida una fecha calendario estricta en formato YYYY-MM-DD (sin desbordamiento de días/meses).
  */
+export function formatLocalYmd(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function formatCalendarYmd(raw: string): string {
+  const ymd = parseHumanDateToYmd(raw);
+  if (!ymd) return raw;
+  const [y, m, d] = ymd.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+export function getRelativeLocalYmd(offsetDays: number, ref: Date = new Date()): string {
+  const dt = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate() + offsetDays, 12, 0, 0, 0);
+  return formatLocalYmd(dt);
+}
+
+/**
+ * Convierte fechas en formato YYYY-MM-DD o DD/MM/YYYY (con `/` o `-`) a YYYY-MM-DD válido, o null.
+ */
+export function parseHumanDateToYmd(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  let year: number;
+  let month: number;
+  let day: number;
+
+  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
+  const latamMatch = /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/.exec(trimmed);
+
+  if (isoMatch) {
+    year = Number(isoMatch[1]);
+    month = Number(isoMatch[2]);
+    day = Number(isoMatch[3]);
+  } else if (latamMatch) {
+    day = Number(latamMatch[1]);
+    month = Number(latamMatch[2]);
+    year = Number(latamMatch[3]);
+  } else {
+    return null;
+  }
+
+  if (year < 1970 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+  const probe = new Date(year, month - 1, day, 12, 0, 0, 0);
+  if (
+    probe.getFullYear() !== year ||
+    probe.getMonth() !== month - 1 ||
+    probe.getDate() !== day
+  ) {
+    return null;
+  }
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+export function isValidUserDateInput(raw: string): boolean {
+  return parseHumanDateToYmd(raw) !== null;
+}
+
+export function sanitizePositiveAmountInput(raw: string): string {
+  return raw.replace(/-/g, '');
+}
+
 export function isValidYmdDate(raw: string): boolean {
   const trimmed = raw.trim();
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
@@ -83,7 +176,7 @@ export function isValidYmdDate(raw: string): boolean {
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  if (year < 1970 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) return false;
   const probe = new Date(Date.UTC(year, month - 1, day));
   return (
     probe.getUTCFullYear() === year &&
@@ -93,15 +186,15 @@ export function isValidYmdDate(raw: string): boolean {
 }
 
 /**
- * Valida una fecha manual ingresada (YYYY-MM-DD o ISO-8601) y retorna su ISO normalizado, o null si es inválida.
+ * Valida una fecha manual ingresada (DD/MM/YYYY, YYYY-MM-DD o ISO-8601) y retorna su ISO en hora local o UTC normalizado, o null si es inválida.
  */
 export function parseStrictDateInput(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    if (!isValidYmdDate(trimmed)) return null;
-    const [y, m, d] = trimmed.split('-').map(Number);
+  const ymd = parseHumanDateToYmd(trimmed);
+  if (ymd) {
+    const [y, m, d] = ymd.split('-').map(Number);
     return new Date(y, m - 1, d, 12, 0, 0, 0).toISOString();
   }
 
@@ -126,6 +219,82 @@ export function isValidEmail(raw: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed);
 }
 
+const TRUSTED_IDENTITY_EMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'outlook.com',
+  'outlook.es',
+  'hotmail.com',
+  'hotmail.es',
+  'live.com',
+  'msn.com',
+  'icloud.com',
+  'me.com',
+  'mac.com',
+  'yahoo.com',
+  'yahoo.es',
+  'ymail.com',
+  'proton.me',
+  'protonmail.com',
+  'pm.me',
+  'zoho.com',
+  'sena.edu.co',
+  'soy.sena.edu.co',
+  'misena.edu.co',
+]);
+
+const BLOCKED_TEMP_EMAIL_DOMAINS = new Set([
+  'test.com',
+  'example.com',
+  'ejemplo.com',
+  'correo.com',
+  'fake.com',
+  'mailinator.com',
+  'yopmail.com',
+  'tempmail.com',
+  '10minutemail.com',
+  'guerrillamail.com',
+  'trashmail.com',
+]);
+
+export function validateTrustedIdentityEmail(raw: string): {
+  valid: boolean;
+  normalized?: string;
+  error?: string;
+} {
+  const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!isValidEmail(clean)) {
+    return {
+      valid: false,
+      error: 'Ingresa un correo válido (ej. tunombre@gmail.com o @outlook.com).',
+    };
+  }
+  const atIdx = clean.indexOf('@');
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  if (local.length < 3) {
+    return {
+      valid: false,
+      error: 'El usuario del correo es demasiado corto (mínimo 3 caracteres antes de @).',
+    };
+  }
+  if (BLOCKED_TEMP_EMAIL_DOMAINS.has(domain)) {
+    return {
+      valid: false,
+      error: 'No se permiten correos de prueba o temporales. Usa un correo real (@gmail.com, @outlook.com, etc.).',
+    };
+  }
+  const isTrustedInstitutional = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.edu(?:\.[a-z]{2,3})?$/.test(domain);
+  if (!TRUSTED_IDENTITY_EMAIL_DOMAINS.has(domain) && !isTrustedInstitutional) {
+    return {
+      valid: false,
+      error:
+        'Usa un correo de identidad verificable (@gmail.com, @outlook.com, @hotmail.com, @icloud.com, @yahoo.com, @proton.me o correo institucional .edu).',
+    };
+  }
+  return { valid: true, normalized: clean };
+}
+
 export function formatShortDate(isoDate: string): string {
   const date = new Date(isoDate);
   if (Number.isNaN(date.getTime())) {
@@ -147,10 +316,12 @@ export function calculateLoanTotal(
   const base = Math.max(0, Number.isFinite(principal) ? principal : 0);
   const val = Math.max(0, Number.isFinite(rateOrFixed) ? rateOrFixed : 0);
   if (mode === 'porcentaje') {
-    return Math.round(base + (base * val) / 100);
+    const res = Math.round(base + (base * val) / 100);
+    return Number.isSafeInteger(res) ? res : Number.POSITIVE_INFINITY;
   }
   if (mode === 'fijo') {
-    return Math.round(base + val);
+    const res = Math.round(base + val);
+    return Number.isSafeInteger(res) ? res : Number.POSITIVE_INFINITY;
   }
   return Math.round(base);
 }

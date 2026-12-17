@@ -1,13 +1,18 @@
 import type {
+  AccessMethod,
   AccountingSummary,
   Category,
+  ExportPeriod,
   Loan,
   LoanDirection,
   LoanInterestMode,
   LoanPayment,
+  LocalAccountSummary,
   PendingNotificationItem,
   QashSnapshot,
   SavingsGoal,
+  ThemeMode,
+  CurrencyCode,
   Transaction,
   TransactionOrigin,
   TransactionType,
@@ -57,6 +62,22 @@ export interface CreateCategoryInput {
   tipo: TransactionType;
   icono: string;
   color: string;
+}
+
+export interface CreateLocalAccountInput {
+  nombre: string;
+  email: string;
+  moneda?: CurrencyCode;
+  tema?: ThemeMode;
+  authMethod?: AccessMethod;
+  secret?: string;
+  pin?: string;
+  seedDemo?: boolean;
+  deferSignIn?: boolean;
+}
+
+export interface CreateAccountResult extends LocalAccountSummary {
+  recoveryKey?: string;
 }
 
 export interface TransactionFilters {
@@ -113,16 +134,34 @@ export interface ActionResult {
 
 export interface IQashStoreActions {
   addTransaction: (input: CreateTransactionInput) => Transaction;
+  updateTransaction: (id: string, patch: UpdateTransactionInput) => Transaction | null;
   deleteTransaction: (id: string) => void;
   addLoan: (input: CreateLoanInput) => Loan;
   registerLoanPayment: (input: RegisterLoanPaymentInput) => ActionResult & { payment?: LoanPayment };
   settleLoan: (loanId: string, nota?: string) => void;
+  deleteLoan: (loanId: string) => ActionResult;
   addSavingsGoal: (input: CreateSavingsGoalInput) => SavingsGoal;
-  contributeToGoal: (goalId: string, amount: number) => ActionResult;
+  contributeToGoal: (
+    goalId: string,
+    amount: number,
+    source?: 'auto' | 'reserve',
+  ) => ActionResult;
   deleteSavingsGoal: (goalId: string) => void;
   addCategory: (input: CreateCategoryInput) => Category;
+  updateCategory: (
+    categoryId: string,
+    patch: Partial<Pick<CreateCategoryInput, 'nombre' | 'color'>>,
+  ) => ActionResult;
   deleteCategory: (categoryId: string) => ActionResult;
   updateProfile: (patch: Partial<UserProfile>) => void;
+  setThemeMode: (mode: ThemeMode) => void;
+  configureLocalSecurity: (params: {
+    enable: boolean;
+    method: AccessMethod;
+    newSecret?: string;
+    currentSecret?: string;
+  }) => Promise<ActionResult>;
+  setBiometricPreference: (enabled: boolean) => ActionResult;
   confirmPendingNotification: (
     notificationId: string,
     categoria_id: string,
@@ -132,12 +171,42 @@ export interface IQashStoreActions {
   simulateIncomingNotification: (
     item: Omit<PendingNotificationItem, 'id' | 'fecha_detectada'>,
   ) => PendingNotificationItem;
-  exportAsJson: () => string;
-  exportAsCsv: () => string;
+  exportAsJson: (period?: ExportPeriod) => string;
+  exportAsCsv: (period?: ExportPeriod) => string;
+  exportAsPdf: (period?: ExportPeriod) => {
+    bytes: Uint8Array;
+    filename: string;
+    summaryText: string;
+    totalRecords: number;
+  };
   resetDemoData: () => void;
+  enterDemoMode: () => Promise<void>;
+  createAccount: (input: CreateLocalAccountInput) => Promise<
+    CreateAccountResult & { onboardingToken?: string }
+  >;
+  completeOnboardingSession: (accountId: string, onboardingToken: string) => Promise<ActionResult>;
+  loginWithCredentials: (email: string, secret: string) => Promise<ActionResult>;
+  recoverAccessWithEmail: (params: {
+    email: string;
+    recoveryKey: string;
+    newSecret: string;
+    authMethod: AccessMethod;
+  }) => Promise<ActionResult & { recoveryKey?: string }>;
+  regenerateRecoveryKey: (
+    currentSecret?: string,
+  ) => Promise<ActionResult & { recoveryKey?: string }>;
+  changeAccountEmail: (newEmail: string, currentSecret?: string) => Promise<ActionResult>;
+  switchAccount: (accountId: string, secret?: string) => Promise<ActionResult>;
+  signOutAccount: () => Promise<void>;
+  deleteAccount: (accountId: string, currentPin?: string) => Promise<ActionResult>;
 }
 
 export interface IQashContextValue extends QashSnapshot, IQashStoreActions {
+  accounts: LocalAccountSummary[];
+  activeAccountId: string | null;
+  sessionUnlockedAccountId: string | null;
+  markSessionLocked: () => void;
+  markSessionUnlocked: (accountId: string) => void;
   hydrated: boolean;
   storageError: string | null;
   clearStorageError: () => void;

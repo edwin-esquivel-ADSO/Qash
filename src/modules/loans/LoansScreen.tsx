@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -20,15 +20,22 @@ import { useAppTheme } from '../../styles/useAppTheme';
 import type { Loan, LoanDirection, LoanInterestMode, LoanStatus } from '../../types/models';
 import {
   calculateLoanTotal,
+  formatCalendarYmd,
   formatCurrency,
   formatShortDate,
-  isValidYmdDate,
+  getRelativeLocalYmd,
   parseAmountInput,
+  parseHumanDateToYmd,
+  sanitizePositiveAmountInput,
 } from '../../utils/formatters';
 
 const MAX_LOAN_INTEREST_PERCENT = 500;
 
-export const LoansScreen: React.FC = () => {
+interface LoansScreenProps {
+  initialDirection?: 'todos' | LoanDirection;
+}
+
+export const LoansScreen: React.FC<LoansScreenProps> = ({ initialDirection = 'todos' }) => {
   const {
     loans,
     summary,
@@ -36,15 +43,21 @@ export const LoansScreen: React.FC = () => {
     addLoan,
     registerLoanPayment,
     settleLoan,
+    deleteLoan,
     getPaymentsForLoan,
   } = useQash();
   const { colors } = useAppTheme();
   const insets = useSafeAreaInsets();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
-  const [directionFilter, setDirectionFilter] = useState<'todos' | LoanDirection>('todos');
+  const [directionFilter, setDirectionFilter] = useState<'todos' | LoanDirection>(initialDirection);
   const [statusFilter, setStatusFilter] = useState<'todos' | LoanStatus>('todos');
   const [expandedPayments, setExpandedPayments] = useState<Record<string, boolean>>({});
+  const [deleteLoanTarget, setDeleteLoanTarget] = useState<Loan | null>(null);
+
+  useEffect(() => {
+    setDirectionFilter(initialDirection);
+  }, [initialDirection]);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [tipo, setTipo] = useState<LoanDirection>('por_cobrar');
@@ -136,29 +149,40 @@ export const LoansScreen: React.FC = () => {
       setCreateError(parsedInterestInfo.error ?? 'Valor de interés inválido.');
       return;
     }
-    if (fechaPactada.trim() && !isValidYmdDate(fechaPactada.trim())) {
-      setCreateError('Fecha pactada inválida. Usa formato YYYY-MM-DD (ej. 2026-12-30).');
-      return;
+    let normalizedPactada: string | undefined;
+    if (fechaPactada.trim()) {
+      const ymd = parseHumanDateToYmd(fechaPactada.trim());
+      if (!ymd) {
+        setCreateError('Fecha inválida. Escribe DD/MM/AAAA o AAAA-MM-DD (ej. 30/12/2026).');
+        return;
+      }
+      normalizedPactada = ymd;
     }
 
-    addLoan({
-      tipo,
-      contacto_nombre: contacto,
-      monto_inicial: parsedPrincipal,
-      modo_interes: modoInteres,
-      tasa_o_valor_interes: parsedInterestInfo.value,
-      fecha_pactada: fechaPactada.trim() || undefined,
-      observaciones: observaciones.trim() || undefined,
-    });
+    try {
+      addLoan({
+        tipo,
+        contacto_nombre: contacto,
+        monto_inicial: parsedPrincipal,
+        modo_interes: modoInteres,
+        tasa_o_valor_interes: parsedInterestInfo.value,
+        fecha_pactada: normalizedPactada,
+        observaciones: observaciones.trim() || undefined,
+      });
 
-    setContacto('');
-    setMontoRaw('');
-    setInteresRaw('');
-    setFechaPactada('');
-    setObservaciones('');
-    setModoInteres('ninguno');
-    setCreateError(null);
-    setCreateOpen(false);
+      setContacto('');
+      setMontoRaw('');
+      setInteresRaw('');
+      setFechaPactada('');
+      setObservaciones('');
+      setModoInteres('ninguno');
+      setCreateError(null);
+      setCreateOpen(false);
+    } catch (error) {
+      setCreateError(
+        error instanceof Error ? error.message : 'No se pudo guardar el préstamo.',
+      );
+    }
   };
 
   const handleConfirmPayment = () => {
@@ -187,9 +211,9 @@ export const LoansScreen: React.FC = () => {
     >
       <View style={styles.headerRow}>
         <View style={{ flex: 1 }}>
-          <Text style={styles.title}>Préstamos y Cartera</Text>
+          <Text style={styles.title}>Préstamos y Deudas</Text>
           <Text style={styles.subtitle}>
-            Control de dinero prestado, intereses opcionales y devoluciones
+            Lleva cuenta del dinero que prestaste o te prestaron, abonos e intereses
           </Text>
         </View>
         <PrimaryButton
@@ -205,14 +229,14 @@ export const LoansScreen: React.FC = () => {
           <Text style={[styles.summaryValue, { color: colors.accent }]}>
             {formatCurrency(summary.total_por_cobrar, profile.moneda)}
           </Text>
-          <Text style={styles.summaryHint}>No infla saldo disponible</Text>
+          <Text style={styles.summaryHint}>Dinero por recuperar (te lo deben)</Text>
         </QashCard>
         <QashCard style={styles.summaryHalf}>
           <Text style={styles.summaryLabel}>Por Pagar</Text>
           <Text style={[styles.summaryValue, { color: colors.warning }]}>
             {formatCurrency(summary.total_por_pagar, profile.moneda)}
           </Text>
-          <Text style={styles.summaryHint}>Deudas pendientes</Text>
+          <Text style={styles.summaryHint}>Deudas pendientes por devolver</Text>
         </QashCard>
       </View>
 
@@ -236,7 +260,7 @@ export const LoansScreen: React.FC = () => {
 
       <View style={styles.filterRow}>
         {([
-          ['todos', 'Todos estados'],
+          ['todos', 'Todos los estados'],
           ['pendiente', 'Pendiente'],
           ['abonado', 'Abonado'],
           ['saldado', 'Saldado'],
@@ -296,7 +320,16 @@ export const LoansScreen: React.FC = () => {
                         : ' · Sin interés'}
                     </Text>
                   </View>
-                  <StatusBadge label={loan.estado.toUpperCase()} tone={statusTone} />
+                  <View style={styles.statusTrashRow}>
+                    <StatusBadge label={loan.estado.toUpperCase()} tone={statusTone} />
+                    <Pressable
+                      onPress={() => setDeleteLoanTarget(loan)}
+                      accessibilityLabel={`Eliminar préstamo de ${loan.contacto_nombre}`}
+                      testID={`loan-delete-btn-${loan.id}`}
+                    >
+                      <Ionicons name="trash-outline" size={17} color={colors.textMuted} />
+                    </Pressable>
+                  </View>
                 </View>
 
                 <View style={styles.amountsBox}>
@@ -333,7 +366,7 @@ export const LoansScreen: React.FC = () => {
                 </View>
                 <Text style={styles.progressText}>
                   {progressPct}% recuperado / pagado
-                  {loan.fecha_pactada ? ` · Fecha pactada: ${loan.fecha_pactada}` : ''}
+                  {loan.fecha_pactada ? ` · Fecha pactada: ${formatCalendarYmd(loan.fecha_pactada)}` : ''}
                 </Text>
 
                 {loan.observaciones && (
@@ -439,6 +472,7 @@ export const LoansScreen: React.FC = () => {
                 }}
                 placeholder="Ej. Juan Pérez"
                 placeholderTextColor={colors.textMuted}
+                maxLength={80}
                 style={styles.input}
                 testID="loan-person-input"
               />
@@ -447,15 +481,29 @@ export const LoansScreen: React.FC = () => {
               <TextInput
                 value={montoRaw}
                 onChangeText={(val) => {
-                  setMontoRaw(val);
+                  setMontoRaw(sanitizePositiveAmountInput(val));
                   if (createError) setCreateError(null);
                 }}
                 placeholder="Ej. 100000"
                 placeholderTextColor={colors.textMuted}
                 keyboardType="numeric"
+                maxLength={18}
                 style={styles.input}
                 testID="loan-amount-input"
               />
+              {tipo === 'por_cobrar' ? (
+                <Text style={styles.cashflowNotice}>
+                  Al guardar, este dinero saldrá temporalmente de tu Saldo Disponible actual (
+                  {formatCurrency(summary.saldo_disponible, profile.moneda)}) hasta que te lo
+                  paguen.
+                </Text>
+              ) : (
+                <Text style={styles.cashflowNotice}>
+                  Al guardar, este dinero recibido aumentará temporalmente tu Saldo Disponible
+                  actual ({formatCurrency(summary.saldo_disponible, profile.moneda)}) hasta que lo
+                  devuelvas.
+                </Text>
+              )}
 
               <Text style={styles.label}>Cálculo de Interés (Opcional)</Text>
               <View style={styles.filterRow}>
@@ -485,12 +533,13 @@ export const LoansScreen: React.FC = () => {
                   <TextInput
                     value={interesRaw}
                     onChangeText={(val) => {
-                      setInteresRaw(val);
+                      setInteresRaw(sanitizePositiveAmountInput(val));
                       if (createError) setCreateError(null);
                     }}
                     placeholder={modoInteres === 'porcentaje' ? 'Ej. 10' : 'Ej. 15000'}
                     placeholderTextColor={colors.textMuted}
                     keyboardType="numeric"
+                    maxLength={18}
                     style={styles.input}
                     testID="loan-interest-input"
                   />
@@ -506,18 +555,36 @@ export const LoansScreen: React.FC = () => {
                 </View>
               )}
 
-              <Text style={styles.label}>Fecha pactada (Opcional)</Text>
+              <Text style={styles.label}>Fecha pactada de devolución (Opcional)</Text>
               <TextInput
                 value={fechaPactada}
                 onChangeText={(val) => {
                   setFechaPactada(val);
                   if (createError) setCreateError(null);
                 }}
-                placeholder="Ej. 2026-12-30"
+                placeholder="DD/MM/AAAA o AAAA-MM-DD (ej. 30/12/2026)"
                 placeholderTextColor={colors.textMuted}
+                maxLength={16}
                 style={styles.input}
                 testID="loan-date-input"
               />
+              <View style={styles.filterRow}>
+                {[
+                  ['En 15 días', getRelativeLocalYmd(15)],
+                  ['En 1 mes', getRelativeLocalYmd(30)],
+                ].map(([label, ymd]) => (
+                  <Pressable
+                    key={label}
+                    onPress={() => {
+                      setFechaPactada(ymd);
+                      if (createError) setCreateError(null);
+                    }}
+                    style={styles.pillSmall}
+                  >
+                    <Text style={styles.pillSmallText}>{label}</Text>
+                  </Pressable>
+                ))}
+              </View>
 
               <Text style={styles.label}>Observaciones (Opcional)</Text>
               <TextInput
@@ -525,11 +592,49 @@ export const LoansScreen: React.FC = () => {
                 onChangeText={setObservaciones}
                 placeholder="Ej. Acuerdo por WhatsApp"
                 placeholderTextColor={colors.textMuted}
+                maxLength={160}
                 style={styles.input}
               />
 
               {createError && <Text style={styles.errorText}>{createError}</Text>}
-            </ScrollView>
+              <Modal
+        visible={Boolean(deleteLoanTarget)}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setDeleteLoanTarget(null)}
+      >
+        <View style={styles.backdropCenter}>
+          <View style={styles.dialog}>
+            <Text style={styles.sheetTitle}>¿Eliminar préstamo?</Text>
+            <Text style={styles.subtitle}>
+              Se eliminará el préstamo con "{deleteLoanTarget?.contacto_nombre}" (
+              {formatCurrency(deleteLoanTarget?.monto_inicial ?? 0, profile.moneda)}) y sus abonos
+              registrados. Tu saldo disponible se recalculará automáticamente.
+            </Text>
+            <View style={styles.loanActions}>
+              <PrimaryButton
+                label="Cancelar"
+                variant="secondary"
+                onPress={() => setDeleteLoanTarget(null)}
+                style={{ flex: 1 }}
+              />
+              <PrimaryButton
+                label="Eliminar"
+                variant="danger"
+                onPress={() => {
+                  if (deleteLoanTarget) {
+                    deleteLoan(deleteLoanTarget.id);
+                    setDeleteLoanTarget(null);
+                  }
+                }}
+                style={{ flex: 1 }}
+                testID="loan-delete-confirm-btn"
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </ScrollView>
 
             <View style={styles.sheetFooter}>
               <PrimaryButton
@@ -567,12 +672,13 @@ export const LoansScreen: React.FC = () => {
             <TextInput
               value={abonoRaw}
               onChangeText={(val) => {
-                setAbonoRaw(val);
+                setAbonoRaw(sanitizePositiveAmountInput(val));
                 if (abonoError) setAbonoError(null);
               }}
               placeholder="Monto del abono"
               placeholderTextColor={colors.textMuted}
               keyboardType="numeric"
+              maxLength={18}
               style={styles.input}
               testID="loan-abono-input"
             />
@@ -581,6 +687,7 @@ export const LoansScreen: React.FC = () => {
               onChangeText={setAbonoNota}
               placeholder="Nota opcional (ej. Transferencia Nequi)"
               placeholderTextColor={colors.textMuted}
+              maxLength={120}
               style={styles.input}
             />
             {abonoError && <Text style={styles.errorText}>{abonoError}</Text>}
@@ -635,6 +742,43 @@ export const LoansScreen: React.FC = () => {
                 }}
                 style={{ flex: 1 }}
                 testID="loan-settle-confirm-btn"
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
+      <Modal
+        visible={Boolean(deleteLoanTarget)}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setDeleteLoanTarget(null)}
+      >
+        <View style={styles.backdropCenter}>
+          <View style={styles.dialog}>
+            <Text style={styles.sheetTitle}>¿Eliminar préstamo?</Text>
+            <Text style={styles.subtitle}>
+              Se eliminará el préstamo con "{deleteLoanTarget?.contacto_nombre}" (
+              {formatCurrency(deleteLoanTarget?.monto_inicial ?? 0, profile.moneda)}) y sus abonos
+              registrados. Tu saldo disponible se recalculará automáticamente.
+            </Text>
+            <View style={styles.loanActions}>
+              <PrimaryButton
+                label="Cancelar"
+                variant="secondary"
+                onPress={() => setDeleteLoanTarget(null)}
+                style={{ flex: 1 }}
+              />
+              <PrimaryButton
+                label="Eliminar"
+                variant="danger"
+                onPress={() => {
+                  if (deleteLoanTarget) {
+                    deleteLoan(deleteLoanTarget.id);
+                    setDeleteLoanTarget(null);
+                  }
+                }}
+                style={{ flex: 1 }}
+                testID="loan-delete-confirm-btn"
               />
             </View>
           </View>
@@ -926,6 +1070,18 @@ const createStyles = (colors: ThemeColors) =>
     previewAmount: {
       ...typography.h2,
       color: colors.primary,
+    },
+    statusTrashRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+    },
+    cashflowNotice: {
+      ...typography.micro,
+      color: colors.accent,
+      backgroundColor: colors.accentSoft,
+      padding: spacing.sm,
+      borderRadius: radii.sm,
     },
     errorText: {
       ...typography.caption,

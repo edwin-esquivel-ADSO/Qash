@@ -344,6 +344,7 @@ async function deleteSecureItem(key: string): Promise<void> {
       );
     }
     await SecureStore.deleteItemAsync(key);
+    return;
   }
   await AsyncStorage.removeItem(`@${key}`);
 }
@@ -434,6 +435,7 @@ export interface PasswordStrengthReport {
     hasMixedCase: boolean;
     hasNumbers: boolean;
     hasUniqueSymbol: boolean;
+    noWeakPattern: boolean;
   };
 }
 
@@ -445,13 +447,23 @@ export function evaluatePasswordStrength(rawPassword: string): PasswordStrengthR
   const hasNumbers = /\d/.test(source);
   const uniqueSymbols = new Set(source.match(/[^a-zA-Z0-9\s]/g) ?? []);
   const hasUniqueSymbol = uniqueSymbols.size >= 1;
+  const weakPattern = isWeakPassword(source);
+  const noWeakPattern = Boolean(source.trim()) && !weakPattern;
+  const checks = {
+    minLength,
+    hasLetters,
+    hasMixedCase,
+    hasNumbers,
+    hasUniqueSymbol,
+    noWeakPattern,
+  };
 
   if (!source.trim()) {
     return {
       score: 0,
       label: 'Muy débil',
       percent: 8,
-      checks: { minLength, hasLetters, hasMixedCase, hasNumbers, hasUniqueSymbol },
+      checks,
     };
   }
 
@@ -463,12 +475,12 @@ export function evaluatePasswordStrength(rawPassword: string): PasswordStrengthR
   if (hasUniqueSymbol) points += 1;
   if (uniqueSymbols.size >= 2) points += 1;
 
-  if (!minLength || !hasLetters || isWeakPassword(source)) {
+  if (!minLength || !hasLetters || weakPattern) {
     return {
       score: 1,
       label: 'Débil',
       percent: 25,
-      checks: { minLength, hasLetters, hasMixedCase, hasNumbers, hasUniqueSymbol },
+      checks,
     };
   }
   if (!hasNumbers || !hasUniqueSymbol || points <= 3) {
@@ -476,7 +488,7 @@ export function evaluatePasswordStrength(rawPassword: string): PasswordStrengthR
       score: 2,
       label: 'Media',
       percent: 55,
-      checks: { minLength, hasLetters, hasMixedCase, hasNumbers, hasUniqueSymbol },
+      checks,
     };
   }
   if (points <= 4) {
@@ -484,14 +496,14 @@ export function evaluatePasswordStrength(rawPassword: string): PasswordStrengthR
       score: 3,
       label: 'Fuerte',
       percent: 80,
-      checks: { minLength, hasLetters, hasMixedCase, hasNumbers, hasUniqueSymbol },
+      checks,
     };
   }
   return {
     score: 4,
     label: 'Muy fuerte',
     percent: 100,
-    checks: { minLength, hasLetters, hasMixedCase, hasNumbers, hasUniqueSymbol },
+    checks,
   };
 }
 

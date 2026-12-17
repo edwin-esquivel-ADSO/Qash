@@ -1,10 +1,12 @@
-import type { Category, QashSnapshot } from '../../types/models';
+import type { Category, CurrencyCode, QashSnapshot, ThemeMode } from '../../types/models';
 import { calculateLoanTotal } from '../../utils/formatters';
 
 /**
  * Datos semilla temporales del adaptador local de Módulo B.
  * Cuando Módulo A (Jose) integre SQLite en src/database/, este archivo puede retirarse sin conflictos.
  */
+
+export const DEFAULT_ACCOUNT_ID = 'user-1';
 
 export const DEFAULT_CATEGORIES: Category[] = [
   { id: 'cat-food', nombre: 'Alimentación', tipo: 'gasto', icono: 'fast-food-outline', color: '#F97316' },
@@ -16,6 +18,37 @@ export const DEFAULT_CATEGORIES: Category[] = [
   { id: 'cat-salary', nombre: 'Salario / Pago', tipo: 'ingreso', icono: 'wallet-outline', color: '#22C55E' },
   { id: 'cat-freelance', nombre: 'Trabajo Extra', tipo: 'ingreso', icono: 'briefcase-outline', color: '#10B981' },
 ];
+
+export function createEmptySnapshotForAccount(params: {
+  id: string;
+  nombre: string;
+  email: string;
+  moneda?: CurrencyCode;
+  tema?: ThemeMode;
+  pin_habilitado?: boolean;
+}): QashSnapshot {
+  return {
+    profile: {
+      id: params.id,
+      nombre: params.nombre,
+      email: params.email,
+      moneda: params.moneda ?? 'COP',
+      tema: params.tema ?? 'claro',
+      porcentaje_ahorro_default: 20,
+      modo_ahorro_default: 'porcentaje',
+      monto_ahorro_default: 0,
+      pin_habilitado: Boolean(params.pin_habilitado),
+      biometria_habilitada: false,
+      notificaciones_habilitadas: true,
+    },
+    categories: DEFAULT_CATEGORIES.map((c) => ({ ...c })),
+    transactions: [],
+    loans: [],
+    loanPayments: [],
+    savingsGoals: [],
+    pendingNotifications: [],
+  };
+}
 
 export function createInitialSeedSnapshot(nowIso: string = new Date().toISOString()): QashSnapshot {
   const now = new Date(nowIso).getTime();

@@ -10,6 +10,8 @@ import type {
   UserProfile,
 } from '../../types/models';
 import type { TransactionFilters } from '../../types/services';
+import { isValidAvatarDataUri, isValidAvatarIcon } from '../../utils/avatarHelper';
+import { MAX_SAFE_MONETARY_AMOUNT, parseHumanDateToYmd } from '../../utils/formatters';
 
 const VALID_CURRENCIES = new Set(['COP', 'USD', 'EUR']);
 const VALID_THEMES = new Set(['claro', 'oscuro']);
@@ -33,13 +35,44 @@ function isNonNegativeFinite(v: unknown): v is number {
 }
 
 function isValidProfile(candidate: unknown): candidate is UserProfile {
-  if (!candidate || typeof candidate !== 'object') return false;
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return false;
   const p = candidate as Partial<UserProfile>;
-  if (!isNonEmptyString(p.id) || typeof p.nombre !== 'string' || typeof p.email !== 'string') {
+  if (
+    !isNonEmptyString(p.id) ||
+    p.id.length > 80 ||
+    typeof p.nombre !== 'string' ||
+    p.nombre.length > 120 ||
+    typeof p.email !== 'string' ||
+    p.email.length > 160
+  ) {
     return false;
   }
   if (!p.moneda || !VALID_CURRENCIES.has(p.moneda)) return false;
   if (p.tema !== undefined && !VALID_THEMES.has(p.tema)) return false;
+  if (p.pin_codigo !== undefined && typeof p.pin_codigo !== 'string') return false;
+  if (p.avatar_icono !== undefined && p.avatar_icono !== '' && !isValidAvatarIcon(p.avatar_icono)) {
+    return false;
+  }
+  if (
+    p.avatar_imagen_uri !== undefined &&
+    p.avatar_imagen_uri !== '' &&
+    !isValidAvatarDataUri(p.avatar_imagen_uri)
+  ) {
+    return false;
+  }
+  if (
+    p.modo_ahorro_default !== undefined &&
+    p.modo_ahorro_default !== 'porcentaje' &&
+    p.modo_ahorro_default !== 'fijo'
+  ) {
+    return false;
+  }
+  if (
+    p.monto_ahorro_default !== undefined &&
+    (!isNonNegativeFinite(p.monto_ahorro_default) || p.monto_ahorro_default > MAX_SAFE_MONETARY_AMOUNT)
+  ) {
+    return false;
+  }
   if (
     typeof p.porcentaje_ahorro_default !== 'number' ||
     !Number.isFinite(p.porcentaje_ahorro_default) ||
@@ -71,7 +104,7 @@ function isValidCategory(c: unknown): c is Category {
 }
 
 function isValidTransaction(t: unknown): t is Transaction {
-  if (!t || typeof t !== 'object') return false;
+  if (!t || typeof t !== 'object' || Array.isArray(t)) return false;
   const item = t as Partial<Transaction>;
   if (
     !isNonEmptyString(item.id) ||
@@ -87,28 +120,48 @@ function isValidTransaction(t: unknown): t is Transaction {
   ) {
     return false;
   }
-  if (item.ahorro_asignado !== undefined && !isNonNegativeFinite(item.ahorro_asignado)) {
-    return false;
+  if (typeof item.ahorro_asignado === 'number') {
+    if (!Number.isFinite(item.ahorro_asignado) || item.ahorro_asignado < 0 || item.ahorro_asignado > item.monto) {
+      return false;
+    }
+    if (item.tipo === 'gasto' && item.ahorro_asignado > 0) {
+      return false;
+    }
   }
   return true;
 }
 
 function isValidLoan(l: unknown): l is Loan {
-  if (!l || typeof l !== 'object') return false;
+  if (!l || typeof l !== 'object' || Array.isArray(l)) return false;
   const item = l as Partial<Loan>;
-  return (
-    isNonEmptyString(item.id) &&
-    isNonEmptyString(item.usuario_id) &&
-    Boolean(item.tipo && VALID_LOAN_DIRS.has(item.tipo)) &&
-    typeof item.contacto_nombre === 'string' &&
-    isPositiveFinite(item.monto_inicial) &&
-    Boolean(item.modo_interes && VALID_INTEREST_MODES.has(item.modo_interes)) &&
-    isNonNegativeFinite(item.tasa_o_valor_interes) &&
-    isNonNegativeFinite(item.total_a_pagar) &&
-    isNonNegativeFinite(item.saldo_pendiente) &&
-    Boolean(item.estado && VALID_LOAN_STATUS.has(item.estado)) &&
-    typeof item.fecha_creacion === 'string'
-  );
+  if (
+    !isNonEmptyString(item.id) ||
+    !isNonEmptyString(item.usuario_id) ||
+    !item.tipo ||
+    !VALID_LOAN_DIRS.has(item.tipo) ||
+    typeof item.contacto_nombre !== 'string' ||
+    !isPositiveFinite(item.monto_inicial) ||
+    !item.modo_interes ||
+    !VALID_INTEREST_MODES.has(item.modo_interes) ||
+    !isNonNegativeFinite(item.tasa_o_valor_interes) ||
+    !isPositiveFinite(item.total_a_pagar) ||
+    !isNonNegativeFinite(item.saldo_pendiente) ||
+    !item.estado ||
+    !VALID_LOAN_STATUS.has(item.estado) ||
+    typeof item.fecha_creacion !== 'string'
+  ) {
+    return false;
+  }
+  if (item.total_a_pagar < item.monto_inicial || item.saldo_pendiente > item.total_a_pagar) {
+    return false;
+  }
+  if (item.estado === 'saldado' && item.saldo_pendiente !== 0) {
+    return false;
+  }
+  if (item.estado !== 'saldado' && item.saldo_pendiente <= 0) {
+    return false;
+  }
+  return true;
 }
 
 function isValidLoanPayment(p: unknown): p is LoanPayment {
@@ -168,13 +221,35 @@ export function isValidSnapshot(value: unknown): value is QashSnapshot {
     return false;
   }
 
+  const profileId = candidate.profile.id;
   return (
     candidate.categories.every(isValidCategory) &&
-    candidate.transactions.every(isValidTransaction) &&
-    candidate.loans.every(isValidLoan) &&
-    candidate.loanPayments.every(isValidLoanPayment) &&
-    candidate.savingsGoals.every(isValidSavingsGoal) &&
-    candidate.pendingNotifications.every(isValidPendingNotification)
+    candidate.transactions.every(
+      (tx) =>
+        isValidTransaction(tx) &&
+        tx.usuario_id === profileId &&
+        tx.monto <= MAX_SAFE_MONETARY_AMOUNT,
+    ) &&
+    candidate.loans.every(
+      (loan) =>
+        isValidLoan(loan) &&
+        loan.usuario_id === profileId &&
+        loan.monto_inicial <= MAX_SAFE_MONETARY_AMOUNT &&
+        loan.total_a_pagar <= MAX_SAFE_MONETARY_AMOUNT * 2,
+    ) &&
+    candidate.loanPayments.every(
+      (pay) => isValidLoanPayment(pay) && pay.monto_abonado <= MAX_SAFE_MONETARY_AMOUNT * 2,
+    ) &&
+    candidate.savingsGoals.every(
+      (goal) =>
+        isValidSavingsGoal(goal) &&
+        goal.usuario_id === profileId &&
+        goal.monto_objetivo <= MAX_SAFE_MONETARY_AMOUNT &&
+        goal.monto_actual <= MAX_SAFE_MONETARY_AMOUNT,
+    ) &&
+    candidate.pendingNotifications.every(
+      (notif) => isValidPendingNotification(notif) && notif.monto <= MAX_SAFE_MONETARY_AMOUNT,
+    )
   );
 }
 
@@ -250,6 +325,47 @@ export function computeAccountingSummary(snapshot: QashSnapshot): AccountingSumm
   };
 }
 
+/**
+ * Calcula si una meta nueva o aporte adicional cabe dentro de la reserva de ahorro libre
+ * más el saldo disponible actual (consistente con el motor SQLite A3).
+ */
+export function computeGoalFundingCapacity(
+  snapshot: QashSnapshot,
+  requestedAmount: number,
+): {
+  ok: boolean;
+  fromReserve: number;
+  fromAvailable: number;
+  freeReserve: number;
+  availableBalance: number;
+} {
+  let ahorroDesdeIngresos = 0;
+  for (const tx of snapshot.transactions) {
+    if (tx.tipo === 'ingreso') {
+      const safeMonto = Number.isFinite(tx.monto) && tx.monto > 0 ? tx.monto : 0;
+      const safeAhorro = Number.isFinite(tx.ahorro_asignado) ? (tx.ahorro_asignado ?? 0) : 0;
+      ahorroDesdeIngresos += Math.min(safeMonto, Math.max(0, safeAhorro));
+    }
+  }
+  const totalEnMetas = snapshot.savingsGoals.reduce(
+    (acc, g) => acc + (Number.isFinite(g.monto_actual) ? Math.max(0, g.monto_actual) : 0),
+    0,
+  );
+  const freeReserve = Math.max(0, ahorroDesdeIngresos - totalEnMetas);
+  const summary = computeAccountingSummary(snapshot);
+  const safeRequested = Number.isFinite(requestedAmount) && requestedAmount > 0 ? requestedAmount : 0;
+  const fromReserve = Math.min(safeRequested, freeReserve);
+  const fromAvailable = safeRequested - fromReserve;
+
+  return {
+    ok: fromAvailable <= summary.saldo_disponible,
+    fromReserve,
+    fromAvailable,
+    freeReserve,
+    availableBalance: summary.saldo_disponible,
+  };
+}
+
 export function applyLoanPayment(
   loan: Loan,
   existingPayments: LoanPayment[],
@@ -274,15 +390,18 @@ export function applyLoanPayment(
 function parseFilterBoundaryMs(raw: string, endOfDay: boolean): number | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
-  if (ymd) {
-    const year = Number(ymd[1]);
-    const month = Number(ymd[2]);
-    const day = Number(ymd[3]);
-    const dt = endOfDay
-      ? new Date(year, month - 1, day, 23, 59, 59, 999)
-      : new Date(year, month - 1, day, 0, 0, 0, 0);
-    return Number.isNaN(dt.getTime()) ? null : dt.getTime();
+  const normalizedYmd = parseHumanDateToYmd(trimmed);
+  if (normalizedYmd) {
+    const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(normalizedYmd);
+    if (ymd) {
+      const year = Number(ymd[1]);
+      const month = Number(ymd[2]);
+      const day = Number(ymd[3]);
+      const dt = endOfDay
+        ? new Date(year, month - 1, day, 23, 59, 59, 999)
+        : new Date(year, month - 1, day, 0, 0, 0, 0);
+      return Number.isNaN(dt.getTime()) ? null : dt.getTime();
+    }
   }
   const dt = new Date(trimmed);
   return Number.isNaN(dt.getTime()) ? null : dt.getTime();
@@ -291,8 +410,12 @@ function parseFilterBoundaryMs(raw: string, endOfDay: boolean): number | null {
 export function filterTransactionsList(
   transactions: Transaction[],
   filters: TransactionFilters,
+  categories: Category[] = [],
 ): Transaction[] {
   const query = filters.query?.trim().toLowerCase() ?? '';
+  const digitsQuery = query.replace(/[^\d]/g, '');
+  const isNumericQuery = digitsQuery.length > 0 && /^[\d.,$\s-]+$/.test(query);
+  const categoryNameMap = new Map(categories.map((c) => [c.id, c.nombre.toLowerCase()]));
   const desdeMs = filters.desde ? parseFilterBoundaryMs(filters.desde, false) : null;
   const hastaMs = filters.hasta ? parseFilterBoundaryMs(filters.hasta, true) : null;
 
@@ -314,7 +437,15 @@ export function filterTransactionsList(
       if (query) {
         const desc = tx.descripcion.toLowerCase();
         const loc = (tx.ubicacion ?? '').toLowerCase();
-        return desc.includes(query) || loc.includes(query);
+        const catName = categoryNameMap.get(tx.categoria_id) ?? '';
+        const amountStr = String(tx.monto);
+        const matchesAmount = isNumericQuery && amountStr.includes(digitsQuery);
+        return (
+          desc.includes(query) ||
+          loc.includes(query) ||
+          catName.includes(query) ||
+          matchesAmount
+        );
       }
       return true;
     })
