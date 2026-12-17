@@ -113,7 +113,7 @@ export const HistoryScreen: React.FC = () => {
         <TextInput
           value={query}
           onChangeText={setQuery}
-          placeholder="Buscar gasto, ingreso o lugar..."
+          placeholder="Buscar por descripción, lugar, categoría o monto..."
           placeholderTextColor={colors.textMuted}
           style={styles.searchInput}
           testID="history-search-input"
@@ -204,7 +204,12 @@ export const HistoryScreen: React.FC = () => {
         })}
       </View>
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.catScroll}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.catScroll}
+        contentContainerStyle={{ paddingRight: spacing.xl }}
+      >
         <Pressable
           onPress={() => setCategoryFilter(undefined)}
           style={[styles.catFilterChip, !categoryFilter && styles.catFilterActive]}
@@ -232,14 +237,19 @@ export const HistoryScreen: React.FC = () => {
         <Text style={styles.summaryCount}>
           {filtered.length} {filtered.length === 1 ? 'movimiento' : 'movimientos'}
         </Text>
-        <Text
-          style={[
-            styles.summaryNet,
-            { color: totalFiltered >= 0 ? colors.income : colors.expense },
-          ]}
-        >
-          Balance filtrado: {formatCurrency(totalFiltered, profile.moneda)}
-        </Text>
+        <View style={{ alignItems: 'flex-end' }}>
+          <Text
+            style={[
+              styles.summaryNet,
+              { color: totalFiltered >= 0 ? colors.income : colors.expense },
+            ]}
+          >
+            Balance filtrado: {formatCurrency(totalFiltered, profile.moneda)}
+          </Text>
+          <Text style={styles.summaryHint}>
+            Ingresos menos gastos del filtro (sin descontar ahorro ni préstamos)
+          </Text>
+        </View>
       </View>
     </View>
   );
@@ -572,6 +582,11 @@ const createStyles = (colors: ThemeColors) =>
     summaryNet: {
       ...typography.caption,
       fontWeight: '700',
+    },
+    summaryHint: {
+      ...typography.micro,
+      color: colors.textMuted,
+      textAlign: 'right',
     },
     list: {
       gap: spacing.md,

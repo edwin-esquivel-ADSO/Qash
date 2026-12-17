@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { EmptyState } from '../../components/EmptyState';
 import { PrimaryButton } from '../../components/PrimaryButton';
 import { QashCard } from '../../components/QashCard';
@@ -36,6 +36,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   } = useQash();
 
   const { colors, isDark, toggleTheme } = useAppTheme();
+  const { width } = useWindowDimensions();
+  const isWideWeb = Platform.OS === 'web' && width >= 900;
   const styles = useMemo(() => createStyles(colors), [colors]);
 
   const [selectedNotifId, setSelectedNotifId] = useState<string | null>(null);
@@ -337,11 +339,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 <Ionicons name="notifications-outline" size={18} color={colors.primary} />
                 <Text style={styles.notifTitle}>
                   {Platform.OS === 'web'
-                    ? 'Lectura automática de bancos disponible solo en Android (APK)'
+                    ? 'Lectura automática de bancos disponible en la app para Android'
                     : 'Detección automática de alertas bancarias activa (Android)'}
                 </Text>
               </View>
-              {__DEV__ && (
+              {__DEV__ && Platform.OS !== 'web' && (
                 <Pressable
                   onPress={() =>
                     simulateIncomingNotification({
@@ -394,7 +396,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           <EmptyState
             icon="receipt-outline"
             title="Sin movimientos registrados"
-            subtitle="Toca el botón flotante + para registrar un gasto o ingreso."
+            subtitle={
+              isWideWeb
+                ? 'Pulsa «+ Nuevo movimiento» para registrar tu primer gasto o ingreso.'
+                : 'Toca el botón + para registrar un gasto o ingreso.'
+            }
           />
         ) : (
           <View style={styles.txList}>

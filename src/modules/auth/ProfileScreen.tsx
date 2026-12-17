@@ -22,6 +22,7 @@ import { QashCard } from '../../components/QashCard';
 import { StatusBadge } from '../../components/StatusBadge';
 import { UserAvatarBadge } from '../../components/UserAvatarBadge';
 import { useQash } from '../../context/QashProvider';
+import { DEFAULT_ACCOUNT_ID } from '../../modules/shared/seedData';
 import { radii, spacing, typography, type ThemeColors } from '../../styles/theme';
 import { useAppTheme } from '../../styles/useAppTheme';
 import type {
@@ -94,6 +95,8 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   } = useQash();
   const { colors } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  const isDemoAccount =
+    profile.id === DEFAULT_ACCOUNT_ID || profile.email.toLowerCase().endsWith('@qash.app');
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -128,6 +131,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   const [confirmPinInput, setConfirmPinInput] = useState('');
   const [showCurrentPin, setShowCurrentPin] = useState(false);
   const [showNewPin, setShowNewPin] = useState(false);
+  const [showConfirmNewPin, setShowConfirmNewPin] = useState(false);
   const [hasPinConfigured, setHasPinConfigured] = useState(profile.pin_habilitado);
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinSuccess, setPinSuccess] = useState<string | null>(null);
@@ -1030,8 +1034,10 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                   key={m}
                   onPress={() => {
                     setSecurityMethod(m);
-                    setNewPinInput('');
-                    setConfirmPinInput('');
+                    if (m === 'pin') {
+                      setNewPinInput((prev) => prev.replace(/\D/g, '').slice(0, 6));
+                      setConfirmPinInput((prev) => prev.replace(/\D/g, '').slice(0, 6));
+                    }
                     setPinError(null);
                   }}
                   style={[styles.chip, active && styles.chipActive]}
@@ -1085,30 +1091,44 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
           <Text style={styles.label}>
             {securityMethod === 'pin' ? 'Confirmar nuevo PIN' : 'Confirmar nueva contraseña'}
           </Text>
-          <TextInput
-            value={confirmPinInput}
-            onChangeText={(val) => {
-              setConfirmPinInput(
-                securityMethod === 'pin' ? val.replace(/\D/g, '').slice(0, 6) : val,
-              );
-              if (pinError) setPinError(null);
-            }}
-            placeholder={
-              securityMethod === 'pin'
-                ? 'Vuelve a escribir tu PIN'
-                : 'Vuelve a escribir tu contraseña'
-            }
-            placeholderTextColor={colors.textMuted}
-            keyboardType={securityMethod === 'pin' ? 'numeric' : 'default'}
-            autoCapitalize="none"
-            autoCorrect={false}
-            autoComplete="off"
-            spellCheck={false}
-            secureTextEntry={!showNewPin}
-            maxLength={securityMethod === 'pin' ? 6 : 64}
-            style={styles.input}
-            testID="profile-pin-confirm-input"
-          />
+          <View style={styles.passwordInputRow}>
+            <TextInput
+              value={confirmPinInput}
+              onChangeText={(val) => {
+                setConfirmPinInput(
+                  securityMethod === 'pin' ? val.replace(/\D/g, '').slice(0, 6) : val,
+                );
+                if (pinError) setPinError(null);
+              }}
+              placeholder={
+                securityMethod === 'pin'
+                  ? 'Vuelve a escribir tu PIN'
+                  : 'Vuelve a escribir tu contraseña'
+              }
+              placeholderTextColor={colors.textMuted}
+              keyboardType={securityMethod === 'pin' ? 'numeric' : 'default'}
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="off"
+              spellCheck={false}
+              secureTextEntry={!showConfirmNewPin}
+              maxLength={securityMethod === 'pin' ? 6 : 64}
+              style={[styles.input, { flex: 1 }]}
+              testID="profile-pin-confirm-input"
+            />
+            <Pressable
+              onPress={() => setShowConfirmNewPin((s) => !s)}
+              style={styles.eyeIconBtn}
+              accessibilityLabel="Mostrar u ocultar confirmación de nueva clave"
+              testID="profile-pin-confirm-eye-btn"
+            >
+              <Ionicons
+                name={showConfirmNewPin ? 'eye-off-outline' : 'eye-outline'}
+                size={20}
+                color={colors.textSecondary}
+              />
+            </Pressable>
+          </View>
 
           <View style={styles.rowGap}>
             {hasPinConfigured && (
@@ -1200,7 +1220,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
             <Text style={styles.switchTitle}>Captura de alertas bancarias</Text>
             <Text style={styles.switchHint}>
               {Platform.OS === 'web'
-                ? 'Disponible al instalar Qash en teléfono Android (APK)'
+                ? 'Disponible al instalar Qash en la app para Android'
                 : 'Detecta movimientos de Nequi, Daviplata o Bancolombia gratis en tu dispositivo'}
             </Text>
           </View>
@@ -1311,9 +1331,12 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
           })}
         </View>
         <Text style={styles.infoText}>
-          Incluye: {filteredExportCounts.transactions.length} movimientos ·{' '}
-          {filteredExportCounts.loans.length} préstamos ·{' '}
-          {filteredExportCounts.savingsGoals.length} metas
+          Incluye: {filteredExportCounts.transactions.length}{' '}
+          {filteredExportCounts.transactions.length === 1 ? 'movimiento' : 'movimientos'} ·{' '}
+          {filteredExportCounts.loans.length}{' '}
+          {filteredExportCounts.loans.length === 1 ? 'préstamo' : 'préstamos'} ·{' '}
+          {filteredExportCounts.savingsGoals.length}{' '}
+          {filteredExportCounts.savingsGoals.length === 1 ? 'meta' : 'metas'}
         </Text>
 
         <PrimaryButton
@@ -1347,17 +1370,19 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         {exportError && <Text style={styles.errorText}>{exportError}</Text>}
 
         <View style={styles.destructiveBtnsWrap}>
-          <PrimaryButton
-            label="Restaurar demo"
-            variant="danger"
-            onPress={() => {
-              setResetPinInput('');
-              setResetError(null);
-              setResetModalOpen(true);
-            }}
-            style={styles.destructiveBtnItem}
-            testID="profile-reset-demo-btn"
-          />
+          {isDemoAccount && (
+            <PrimaryButton
+              label="Restaurar demo"
+              variant="danger"
+              onPress={() => {
+                setResetPinInput('');
+                setResetError(null);
+                setResetModalOpen(true);
+              }}
+              style={styles.destructiveBtnItem}
+              testID="profile-reset-demo-btn"
+            />
+          )}
           <PrimaryButton
             label="Eliminar cuenta"
             variant="danger"
@@ -1377,10 +1402,11 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         visible={Boolean(editCategoryTarget)}
         animationType="fade"
         transparent
+        accessibilityViewIsModal
         onRequestClose={() => setEditCategoryTarget(null)}
       >
         <View style={styles.backdrop}>
-          <View style={styles.dialog}>
+          <View style={styles.dialog} accessibilityViewIsModal>
             <Text style={styles.cardTitle}>Editar categoría</Text>
             <TextInput
               value={editCatName}

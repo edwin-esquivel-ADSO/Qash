@@ -636,9 +636,14 @@ export const SavingsScreen: React.FC = () => {
             />
             {parseAmountInput(aporteRaw) > 0 && (
               <Text style={styles.subtitle}>
-                Tomará {formatCurrency(fundingOverview.fromReserve, profile.moneda)} de tu reserva
-                libre y {formatCurrency(fundingOverview.fromAvailable, profile.moneda)} de tu saldo
-                disponible.
+                {aporteSource === 'reserve'
+                  ? parseAmountInput(aporteRaw) <= fundingOverview.freeReserve
+                    ? `Se tomarán ${formatCurrency(parseAmountInput(aporteRaw), profile.moneda)} únicamente de tu reserva libre (sin tocar tu saldo disponible).`
+                    : `Faltan ${formatCurrency(
+                        parseAmountInput(aporteRaw) - fundingOverview.freeReserve,
+                        profile.moneda,
+                      )} en tu reserva libre. Cambia a «Automático» si deseas completar desde tu saldo disponible.`
+                  : `Tomará ${formatCurrency(fundingOverview.fromReserve, profile.moneda)} de tu reserva libre y ${formatCurrency(fundingOverview.fromAvailable, profile.moneda)} de tu saldo disponible.`}
               </Text>
             )}
             {aporteError && <Text style={styles.errorText}>{aporteError}</Text>}

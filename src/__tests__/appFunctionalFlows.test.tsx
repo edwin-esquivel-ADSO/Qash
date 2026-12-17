@@ -383,8 +383,10 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
     await fireEvent.changeText(screen.getByTestId('new-account-email-input'), 'maria.fernanda@gmail.com');
     await fireEvent.press(screen.getByTestId('new-account-submit-btn'));
 
-    // Muestra Llave de Recuperación antes de entrar
+    // Muestra Llave de Recuperación antes de entrar (botón deshabilitado hasta confirmar guardado)
     expect(await screen.findByTestId('recovery-key-onboarding')).toBeTruthy();
+    expect(screen.getByTestId('register-continue-btn')).toBeDisabled();
+    await fireEvent.press(screen.getByTestId('recovery-saved-checkbox'));
     await fireEvent.press(screen.getByTestId('register-continue-btn'));
 
     expect(await screen.findByText('Hola, María')).toBeTruthy();
@@ -426,7 +428,8 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
     await fireEvent.changeText(screen.getByTestId('new-account-pin-input'), '4829');
     await fireEvent.changeText(screen.getByTestId('new-account-pin-confirm-input'), '4829');
     await fireEvent.press(screen.getByTestId('new-account-submit-btn'));
-    await fireEvent.press(await screen.findByTestId('register-continue-btn'));
+    await fireEvent.press(await screen.findByTestId('recovery-saved-checkbox'));
+    await fireEvent.press(screen.getByTestId('register-continue-btn'));
 
     expect(await screen.findByText('Hola, Ana')).toBeTruthy();
 
@@ -475,6 +478,7 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
 
     const issuedKeyText = (await screen.findByTestId('issued-recovery-key')).props.children as string;
     expect(issuedKeyText).toMatch(/^QASH-[A-Z0-9]{4}(?:-[A-Z0-9]{4}){3}$/);
+    await fireEvent.press(screen.getByTestId('recovery-saved-checkbox'));
     await fireEvent.press(screen.getByTestId('register-continue-btn'));
     expect(await screen.findByText('Hola, Sofía')).toBeTruthy();
 
@@ -488,8 +492,10 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
     expect(storedHash).toMatch(/^pbkdf2_sha256\$10000\$/);
     expect(storedHash).not.toContain('Qash$Segura2026!');
 
-    // 2) En Perfil: elegir ícono de avatar, rechazar foto pesada y cargar imagen liviana
+    // 2) En Perfil: cuenta personal NO muestra "Restaurar demo", elegir ícono de avatar, rechazar foto pesada y cargar imagen liviana
     await fireEvent.press(screen.getByTestId('tab-profile'));
+    expect(screen.queryByTestId('profile-reset-demo-btn')).toBeNull();
+    expect(screen.getByTestId('profile-pin-confirm-eye-btn')).toBeTruthy();
     await fireEvent.press(await screen.findByTestId('avatar-icon-rocket-outline'));
     expect(await screen.findByText(/Ícono "Impulso" seleccionado/)).toBeTruthy();
 
@@ -686,5 +692,73 @@ describe('Flujos funcionales completos de Qash (Módulo B)', () => {
     await fireEvent.changeText(screen.getByTestId('delete-account-pin-input'), '5839');
     await fireEvent.press(screen.getByTestId('confirm-delete-account-btn'));
     expect(await screen.findByTestId('account-switcher-view')).toBeTruthy();
+  });
+
+  test('Correcciones de auditoría UX: hereda tema oscuro, fecha DD/MM/AAAA, sin falso sobregiro, reserva libre y buscador por categoría/monto', async () => {
+    await render(<App />);
+
+    // 1) Activar Tema Oscuro en el portal antes de registrarse
+    await fireEvent.press(await screen.findByTestId('auth-theme-toggle-btn'));
+    await fireEvent.press(screen.getByTestId('auth-tab-register'));
+    await fireEvent.changeText(screen.getByTestId('new-account-name-input'), 'Carlos Audit');
+    await fireEvent.changeText(screen.getByTestId('new-account-email-input'), 'carlos.audit@gmail.com');
+    await fireEvent.press(screen.getByTestId('register-method-pin'));
+    await fireEvent.changeText(screen.getByTestId('new-account-pin-input'), '7492');
+    await fireEvent.changeText(screen.getByTestId('new-account-pin-confirm-input'), '7492');
+    await fireEvent.press(screen.getByTestId('new-account-submit-btn'));
+    await fireEvent.press(await screen.findByTestId('recovery-saved-checkbox'));
+    await fireEvent.press(screen.getByTestId('register-continue-btn'));
+    expect(await screen.findByText('Hola, Carlos')).toBeTruthy();
+
+    const rawRegistry = await AsyncStorage.getItem('@qash_accounts_registry_v1');
+    const parsedRegistry = JSON.parse(rawRegistry ?? '[]') as Array<{ email: string; tema: string }>;
+    const carlosAcc = parsedRegistry.find((a) => a.email === 'carlos.audit@gmail.com');
+    expect(carlosAcc?.tema).toBe('oscuro');
+
+    // 2) Crear un gasto inicial de $5.000 para quedar en saldo negativo y probar validaciones del modal
+    await fireEvent.press(screen.getByTestId('global-fab-btn'));
+    await fireEvent.changeText(screen.getByTestId('quick-amount-input'), '-5000');
+    expect(await screen.findByText(/escribe el monto sin signo/i)).toBeTruthy();
+    await fireEvent.changeText(screen.getByTestId('quick-desc-input'), 'Café saldo negativo');
+    await fireEvent.press(screen.getByTestId('quick-save-btn'));
+    expect(await screen.findByText('Café saldo negativo')).toBeTruthy();
+
+    // Abrir nuevamente el modal con saldo negativo: monto vacío o inválido NO muestra falso aviso de sobregiro
+    await fireEvent.press(screen.getByTestId('global-fab-btn'));
+    await fireEvent.changeText(screen.getByTestId('quick-amount-input'), 'abc');
+    expect(screen.queryByTestId('quick-overdraft-warning')).toBeNull();
+    expect(screen.queryByText(/supera tu saldo disponible/i)).toBeNull();
+
+    // Editar fecha muestra DD/MM/AAAA y nunca ISO UTC crudo con 'T'/'Z'
+    await fireEvent.press(screen.getByTestId('quick-date-toggle'));
+    const dateVal = screen.getByTestId('quick-date-input').props.value as string;
+    expect(dateVal).toMatch(/^\d{2}\/\d{2}\/\d{4}$/);
+
+    // Guardar un gasto de $35.000 en categoría Transporte y buscar por categoría y monto en Historial
+    await fireEvent.press(screen.getByText('Transporte'));
+    await fireEvent.changeText(screen.getByTestId('quick-amount-input'), '35000');
+    await fireEvent.changeText(screen.getByTestId('quick-desc-input'), 'Pasaje intermunicipal');
+    await fireEvent.press(screen.getByTestId('quick-save-btn'));
+
+    await fireEvent.press(await screen.findByTestId('tab-history'));
+    await fireEvent.changeText(await screen.findByTestId('history-search-input'), 'Transporte');
+    expect(await screen.findByText('Pasaje intermunicipal')).toBeTruthy();
+
+    await fireEvent.changeText(screen.getByTestId('history-search-input'), '35000');
+    expect(await screen.findByText('Pasaje intermunicipal')).toBeTruthy();
+
+    // 3) En Ahorro con "Solo Reserva libre", superar la reserva no dice que tomará del saldo disponible
+    await fireEvent.press(screen.getByTestId('tab-savings'));
+    await fireEvent.press(await screen.findByTestId('savings-new-goal-btn'));
+    await fireEvent.changeText(screen.getByTestId('goal-title-input'), 'Meta Reserva Coherente');
+    await fireEvent.changeText(screen.getByTestId('goal-target-input'), '500000');
+    await fireEvent.press(screen.getByTestId('goal-save-btn'));
+    expect(await screen.findByText('Meta Reserva Coherente')).toBeTruthy();
+
+    await fireEvent.press(screen.getByText('+ Aportar ahorro'));
+    await fireEvent.press(await screen.findByTestId('goal-source-reserve'));
+    await fireEvent.changeText(screen.getByTestId('goal-contribute-input'), '200000');
+    expect(await screen.findByText(/Faltan .* en tu reserva libre/i)).toBeTruthy();
+    expect(screen.queryByText(/y \$?\d.* de tu saldo disponible/i)).toBeNull();
   });
 });

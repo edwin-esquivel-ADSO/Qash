@@ -16,10 +16,13 @@ import { radii, spacing, typography, type ThemeColors } from '../../styles/theme
 import { useAppTheme } from '../../styles/useAppTheme';
 import type { SavingsRuleMode, Transaction, TransactionType } from '../../types/models';
 import {
+  formatCalendarYmd,
   formatCurrency,
+  formatLocalYmd,
   formatShortDate,
   getRelativeLocalYmd,
   parseAmountInput,
+  parseHumanDateToYmd,
   parseStrictDateInput,
   sanitizePositiveAmountInput,
 } from '../../utils/formatters';
@@ -48,7 +51,9 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
   const [ubicacion, setUbicacion] = useState('');
   const [categoriaId, setCategoriaId] = useState('');
   const [fechaIso, setFechaIso] = useState(() => new Date().toISOString());
+  const [dateInput, setDateInput] = useState(() => formatCalendarYmd(formatLocalYmd(new Date())));
   const [editingDate, setEditingDate] = useState(false);
+  const [negativeStrippedNotice, setNegativeStrippedNotice] = useState(false);
 
   const [savingsMode, setSavingsMode] = useState<SavingsRuleMode>(
     profile.modo_ahorro_default ?? 'porcentaje',
@@ -75,7 +80,11 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
         setUbicacion(editingTransaction.ubicacion ?? '');
         setCategoriaId(editingTransaction.categoria_id);
         setFechaIso(editingTransaction.fecha_registro);
+        setDateInput(
+          formatCalendarYmd(formatLocalYmd(new Date(editingTransaction.fecha_registro))),
+        );
         setEditingDate(false);
+        setNegativeStrippedNotice(false);
         const existingSavings = editingTransaction.ahorro_asignado ?? 0;
         if (existingSavings > 0) {
           setSavingsMode('fijo');
@@ -91,8 +100,11 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
         setMontoRaw('');
         setDescripcion('');
         setUbicacion('');
-        setFechaIso(new Date().toISOString());
+        const nowDate = new Date();
+        setFechaIso(nowDate.toISOString());
+        setDateInput(formatCalendarYmd(formatLocalYmd(nowDate)));
         setEditingDate(false);
+        setNegativeStrippedNotice(false);
         setSavingsMode(profile.modo_ahorro_default ?? 'porcentaje');
         setSavingsPercentRaw(String(profile.porcentaje_ahorro_default));
         setSavingsFixedRaw(
@@ -151,7 +163,15 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
       return;
     }
 
-    const validDateIso = parseStrictDateInput(fechaIso);
+    let validDateIso: string | null = null;
+    const baseStrict = parseStrictDateInput(fechaIso);
+    const baseYmd = baseStrict ? formatLocalYmd(new Date(baseStrict)) : null;
+    const typedYmd = parseHumanDateToYmd(dateInput);
+    if (typedYmd && baseYmd && typedYmd === baseYmd) {
+      validDateIso = baseStrict;
+    } else {
+      validDateIso = parseStrictDateInput(dateInput);
+    }
     if (!validDateIso) {
       setErrorMsg('Fecha inválida. Escribe DD/MM/AAAA (ej. 15/12/2026) o usa los accesos rápidos.');
       return;
@@ -208,7 +228,8 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
     editingTransaction && editingTransaction.tipo === 'gasto'
       ? summary.saldo_disponible + editingTransaction.monto
       : summary.saldo_disponible;
-  const showsOverdraftWarning = tipo === 'gasto' && parsedAmount > baselineAvailableForExpense;
+  const showsOverdraftWarning =
+    tipo === 'gasto' && parsedAmount > 0 && parsedAmount > baselineAvailableForExpense;
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
@@ -254,6 +275,7 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
             <TextInput
               value={montoRaw}
               onChangeText={(val) => {
+                setNegativeStrippedNotice(val.includes('-'));
                 setMontoRaw(sanitizePositiveAmountInput(val));
                 if (errorMsg) setErrorMsg(null);
               }}
@@ -264,6 +286,11 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
               style={styles.amountInput}
               testID="quick-amount-input"
             />
+            {negativeStrippedNotice && (
+              <Text style={styles.formattedPreview}>
+                Nota: escribe el monto sin signo «-»; la app lo descuenta automáticamente en Gasto.
+              </Text>
+            )}
             {parsedAmount > 0 && (
               <Text style={styles.formattedPreview}>
                 Valor: {formatCurrency(parsedAmount, profile.moneda)}
@@ -301,7 +328,7 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
               })}
             </View>
 
-            <Text style={styles.fieldLabel}>Descripción / Concepto</Text>
+            <Text style={styles.fieldLabel}>Descripción / Concepto (Opcional)</Text>
             <TextInput
               value={descripcion}
               onChangeText={setDescripcion}
@@ -329,9 +356,11 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
                 {editingDate ? (
                   <View style={{ gap: spacing.xs }}>
                     <TextInput
-                      value={fechaIso}
+                      value={dateInput}
                       onChangeText={(val) => {
-                        setFechaIso(val);
+                        setDateInput(val);
+                        const strict = parseStrictDateInput(val);
+                        if (strict) setFechaIso(strict);
                         if (errorMsg) setErrorMsg(null);
                       }}
                       placeholder="DD/MM/AAAA o AAAA-MM-DD (ej. 15/12/2026)"
@@ -350,7 +379,10 @@ export const QuickTransactionModal: React.FC<QuickTransactionModalProps> = ({
                           key={label}
                           onPress={() => {
                             const strict = parseStrictDateInput(ymd);
-                            if (strict) setFechaIso(strict);
+                            if (strict) {
+                              setFechaIso(strict);
+                              setDateInput(formatCalendarYmd(ymd));
+                            }
                             if (errorMsg) setErrorMsg(null);
                           }}
                           style={styles.pctChip}

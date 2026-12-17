@@ -295,22 +295,19 @@ export const AppNavigator: React.FC = () => {
         </View>
 
         {!isWideWeb && (
-          <View style={styles.tabBar}>
-            {LEFT_TABS.map(renderTabButton)}
-
-            <View style={styles.fabSlot}>
-              <Pressable
-                onPress={() => openQuickAdd('gasto')}
-                style={({ pressed }) => [styles.fabDocked, pressed && styles.fabPressed]}
-                accessibilityLabel="Registro rápido"
-                testID="global-fab-btn"
-              >
-                <Ionicons name="add" size={26} color={colors.textInverse} />
-              </Pressable>
+          <>
+            <Pressable
+              onPress={() => openQuickAdd('gasto')}
+              style={({ pressed }) => [styles.fabFloating, pressed && styles.fabPressed]}
+              accessibilityLabel="Registro rápido"
+              testID="global-fab-btn"
+            >
+              <Ionicons name="add" size={26} color={colors.textInverse} />
+            </Pressable>
+            <View style={styles.tabBar}>
+              {allTabs.map(renderTabButton)}
             </View>
-
-            {RIGHT_TABS.map(renderTabButton)}
-          </View>
+          </>
         )}
 
         <QuickTransactionModal
@@ -455,23 +452,22 @@ const createStyles = (colors: ThemeColors, isWideWeb: boolean) =>
       gap: 3,
       paddingVertical: 4,
     },
-    fabSlot: {
-      width: 58,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    fabDocked: {
-      width: 46,
-      height: 46,
-      borderRadius: 23,
+    fabFloating: {
+      position: 'absolute',
+      right: spacing.lg,
+      bottom: 70,
+      width: 52,
+      height: 52,
+      borderRadius: 26,
       backgroundColor: colors.primary,
       alignItems: 'center',
       justifyContent: 'center',
-      elevation: 4,
+      elevation: 6,
       shadowColor: colors.shadowColor,
-      shadowOpacity: 0.2,
-      shadowRadius: 6,
-      shadowOffset: { width: 0, height: 2 },
+      shadowOpacity: 0.25,
+      shadowRadius: 8,
+      shadowOffset: { width: 0, height: 3 },
+      zIndex: 10,
     },
     fabPressed: {
       transform: [{ scale: 0.95 }],

@@ -1529,11 +1529,12 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   nombre: cleanName,
                   email: cleanEmail,
                   moneda: input.moneda ?? 'COP',
-                  tema: input.tema ?? 'claro',
+                  tema: input.tema ?? preferredThemeRef.current,
                   pin_habilitado: hasPin,
                   auth_method: resolvedMethod,
                   avatar_icono: 'wallet-outline',
                   biometria_habilitada: false,
+                  notificaciones_habilitadas: Platform.OS !== 'web',
                 },
                 transactions: seeded.transactions.map((t) => ({ ...t, usuario_id: newId })),
                 loans: seeded.loans.map((l) => ({ ...l, usuario_id: newId })),
@@ -1545,9 +1546,13 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
               nombre: cleanName,
               email: cleanEmail,
               moneda: input.moneda ?? 'COP',
-              tema: input.tema ?? 'claro',
+              tema: input.tema ?? preferredThemeRef.current,
               pin_habilitado: hasPin,
             });
+
+        if (Platform.OS === 'web') {
+          snap.profile.notificaciones_habilitadas = false;
+        }
 
         if (resolvedMethod) {
           snap.profile.auth_method = resolvedMethod;
@@ -2125,8 +2130,9 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const summary = useMemo(() => computeAccountingSummary(snapshot), [snapshot]);
 
   const filterTransactions = useCallback(
-    (filters: TransactionFilters) => filterTransactionsList(snapshot.transactions, filters),
-    [snapshot.transactions],
+    (filters: TransactionFilters) =>
+      filterTransactionsList(snapshot.transactions, filters, snapshot.categories),
+    [snapshot.categories, snapshot.transactions],
   );
 
   const getPaymentsForLoan = useCallback(

@@ -344,6 +344,7 @@ async function deleteSecureItem(key: string): Promise<void> {
       );
     }
     await SecureStore.deleteItemAsync(key);
+    return;
   }
   await AsyncStorage.removeItem(`@${key}`);
 }

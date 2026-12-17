@@ -1,4 +1,5 @@
 import { createInitialSeedSnapshot } from '../modules/shared/seedData';
+import { filterTransactionsList } from '../modules/shared/qashAccounting';
 import {
   formatCalendarYmd,
   formatLocalYmd,
@@ -179,5 +180,24 @@ describe('Validaciones frontend, fortaleza PBKDF2 y generación PDF por período
     expect(pdf.summaryText).toContain('Libre de uso');
     expect(pdf.summaryText).toContain('Almuerzo hoy');
     expect(pdf.summaryText).not.toContain('Salario noviembre');
+  });
+
+  test('filterTransactionsList busca por nombre de categoría y monto además de descripción y ubicación', () => {
+    const snap = createInitialSeedSnapshot();
+    const byCategory = filterTransactionsList(
+      snap.transactions,
+      { query: 'Alimentación' },
+      snap.categories,
+    );
+    expect(byCategory.length).toBeGreaterThanOrEqual(1);
+    expect(byCategory.every((tx) => tx.categoria_id === 'cat-food')).toBe(true);
+
+    const firstTx = snap.transactions[0];
+    const byAmount = filterTransactionsList(
+      snap.transactions,
+      { query: String(firstTx.monto) },
+      snap.categories,
+    );
+    expect(byAmount.some((tx) => tx.id === firstTx.id)).toBe(true);
   });
 });

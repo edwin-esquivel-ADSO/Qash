@@ -260,7 +260,7 @@ export const LoansScreen: React.FC<LoansScreenProps> = ({ initialDirection = 'to
 
       <View style={styles.filterRow}>
         {([
-          ['todos', 'Todos estados'],
+          ['todos', 'Todos los estados'],
           ['pendiente', 'Pendiente'],
           ['abonado', 'Abonado'],
           ['saldado', 'Saldado'],
@@ -491,11 +491,17 @@ export const LoansScreen: React.FC<LoansScreenProps> = ({ initialDirection = 'to
                 style={styles.input}
                 testID="loan-amount-input"
               />
-              {tipo === 'por_cobrar' && (
+              {tipo === 'por_cobrar' ? (
                 <Text style={styles.cashflowNotice}>
                   Al guardar, este dinero saldrá temporalmente de tu Saldo Disponible actual (
                   {formatCurrency(summary.saldo_disponible, profile.moneda)}) hasta que te lo
                   paguen.
+                </Text>
+              ) : (
+                <Text style={styles.cashflowNotice}>
+                  Al guardar, este dinero recibido aumentará temporalmente tu Saldo Disponible
+                  actual ({formatCurrency(summary.saldo_disponible, profile.moneda)}) hasta que lo
+                  devuelvas.
                 </Text>
               )}
 

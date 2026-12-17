@@ -248,6 +248,11 @@ export const PinLockOverlay: React.FC<PinLockOverlayProps> = ({
             : 'Ingresa tu PIN o contraseña para ver tus finanzas'}
         </Text>
         <View style={styles.inputRow}>
+          <View
+            style={styles.inputLeftSpacer}
+            accessibilityElementsHidden
+            importantForAccessibility="no"
+          />
           <TextInput
             value={pinInput}
             onChangeText={(val) => {
@@ -364,6 +369,9 @@ const createStyles = (colors: ThemeColors) =>
       borderWidth: 1,
       borderColor: colors.border,
       borderRadius: radii.md,
+    },
+    inputLeftSpacer: {
+      width: 44,
     },
     input: {
       flex: 1,

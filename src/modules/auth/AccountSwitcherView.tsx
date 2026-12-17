@@ -59,15 +59,19 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
   const [copiedKeyNotice, setCopiedKeyNotice] = useState<string | null>(null);
   const [hideRecoveryValue, setHideRecoveryValue] = useState(false);
 
-  // Estado Crear Cuenta (estático, sin almacenar contraseña en estado tras crearla)
+  // Estado Crear Cuenta (separado PIN vs Contraseña para no perder texto al cambiar método)
   const [nombre, setNombre] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [moneda, setMoneda] = useState<CurrencyCode>('COP');
   const [authMethod, setAuthMethod] = useState<AccessMethod>('password');
-  const [regSecret, setRegSecret] = useState('');
-  const [regConfirm, setRegConfirm] = useState('');
+  const [regPinSecret, setRegPinSecret] = useState('');
+  const [regPinConfirm, setRegPinConfirm] = useState('');
+  const [regPassSecret, setRegPassSecret] = useState('');
+  const [regPassConfirm, setRegPassConfirm] = useState('');
   const [showRegSecret, setShowRegSecret] = useState(false);
+  const [showRegConfirm, setShowRegConfirm] = useState(false);
   const [regError, setRegError] = useState<string | null>(null);
+  const [recoveryConfirmed, setRecoveryConfirmed] = useState(false);
   const [issuedRecovery, setIssuedRecovery] = useState<{
     accountId: string;
     email: string;
@@ -79,10 +83,18 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
   const [recEmail, setRecEmail] = useState(initialRecoverEmail);
   const [recKey, setRecKey] = useState('');
   const [recMethod, setRecMethod] = useState<AccessMethod>('password');
-  const [recSecret, setRecSecret] = useState('');
-  const [recConfirm, setRecConfirm] = useState('');
+  const [recPinSecret, setRecPinSecret] = useState('');
+  const [recPinConfirm, setRecPinConfirm] = useState('');
+  const [recPassSecret, setRecPassSecret] = useState('');
+  const [recPassConfirm, setRecPassConfirm] = useState('');
   const [showRecSecret, setShowRecSecret] = useState(false);
+  const [showRecConfirm, setShowRecConfirm] = useState(false);
   const [recError, setRecError] = useState<string | null>(null);
+
+  const regSecret = authMethod === 'pin' ? regPinSecret : regPassSecret;
+  const regConfirm = authMethod === 'pin' ? regPinConfirm : regPassConfirm;
+  const recSecret = recMethod === 'pin' ? recPinSecret : recPassSecret;
+  const recConfirm = recMethod === 'pin' ? recPinConfirm : recPassConfirm;
 
   useEffect(() => {
     if (initialMode) {
@@ -178,6 +190,7 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
         nombre: nombre.trim(),
         email: emailCheck.normalized,
         moneda,
+        tema: isDark ? 'oscuro' : 'claro',
         authMethod,
         secret: secretCheck.clean,
         seedDemo: false,
@@ -186,6 +199,7 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
 
       setCopiedKeyNotice(null);
       setHideRecoveryValue(false);
+      setRecoveryConfirmed(false);
       setIssuedRecovery({
         accountId: created.id,
         email: created.email,
@@ -194,8 +208,10 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
       });
       setNombre('');
       setRegEmail('');
-      setRegSecret('');
-      setRegConfirm('');
+      setRegPinSecret('');
+      setRegPinConfirm('');
+      setRegPassSecret('');
+      setRegPassConfirm('');
     } catch (error) {
       setRegError(error instanceof Error ? error.message : 'No se pudo crear la cuenta.');
     } finally {
@@ -265,8 +281,10 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
       setHideRecoveryValue(false);
       setLoginSuccess('Clave restablecida de forma segura. Ya puedes iniciar sesión.');
       setRecKey('');
-      setRecSecret('');
-      setRecConfirm('');
+      setRecPinSecret('');
+      setRecPinConfirm('');
+      setRecPassSecret('');
+      setRecPassConfirm('');
       setMode('login');
     } finally {
       setBusy(false);
@@ -435,12 +453,29 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
                   {copiedKeyNotice && <Text style={styles.successText}>{copiedKeyNotice}</Text>}
                 </View>
 
+                <Pressable
+                  onPress={() => setRecoveryConfirmed((v) => !v)}
+                  style={styles.confirmCheckRow}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: recoveryConfirmed }}
+                  testID="recovery-saved-checkbox"
+                >
+                  <Ionicons
+                    name={recoveryConfirmed ? 'checkbox' : 'square-outline'}
+                    size={20}
+                    color={recoveryConfirmed ? colors.primary : colors.textSecondary}
+                  />
+                  <Text style={styles.confirmCheckText}>
+                    Confirmo que copié o guardé mi Llave de Recuperación en un lugar seguro.
+                  </Text>
+                </Pressable>
+
                 <PrimaryButton
                   label={busy ? 'Entrando...' : 'Ya la guardé · Entrar a Qash'}
                   onPress={() => {
                     void handleFinishRecoveryOnboarding();
                   }}
-                  disabled={busy}
+                  disabled={busy || !recoveryConfirmed}
                   testID="register-continue-btn"
                 />
               </View>
@@ -672,8 +707,8 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
                       testID="new-account-email-input"
                     />
                     <Text style={styles.microHint}>
-                      Solo correos reales (@gmail.com, @outlook.com, @hotmail.com, @icloud.com,
-                      @yahoo.com, @proton.me o .edu).
+                      Acepta dominios reales: @gmail.com, @outlook.com, @hotmail.com, @icloud.com,
+                      @yahoo.com, @proton.me o correo institucional .edu (sin correos temporales).
                     </Text>
 
                     <Text style={styles.label}>Moneda principal</Text>
@@ -704,8 +739,6 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
                       authMethod,
                       (nextMethod) => {
                         setAuthMethod(nextMethod);
-                        setRegSecret('');
-                        setRegConfirm('');
                         setRegError(null);
                       },
                       'register',
@@ -718,7 +751,7 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
                           <TextInput
                             value={regSecret}
                             onChangeText={(v) => {
-                              setRegSecret(v.replace(/\D/g, '').slice(0, 6));
+                              setRegPinSecret(v.replace(/\D/g, '').slice(0, 6));
                               if (regError) setRegError(null);
                             }}
                             placeholder="Ej. 5839"
@@ -747,23 +780,37 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
                         </View>
 
                         <Text style={styles.label}>Confirma tu PIN</Text>
-                        <TextInput
-                          value={regConfirm}
-                          onChangeText={(v) => {
-                            setRegConfirm(v.replace(/\D/g, '').slice(0, 6));
-                            if (regError) setRegError(null);
-                          }}
-                          placeholder="Vuelve a escribir tu PIN"
-                          placeholderTextColor={colors.textMuted}
-                          keyboardType="numeric"
-                          autoCorrect={false}
-                          autoComplete="off"
-                          spellCheck={false}
-                          secureTextEntry={!showRegSecret}
-                          maxLength={6}
-                          style={styles.input}
-                          testID="new-account-pin-confirm-input"
-                        />
+                        <View style={styles.passwordInputRow}>
+                          <TextInput
+                            value={regConfirm}
+                            onChangeText={(v) => {
+                              setRegPinConfirm(v.replace(/\D/g, '').slice(0, 6));
+                              if (regError) setRegError(null);
+                            }}
+                            placeholder="Vuelve a escribir tu PIN"
+                            placeholderTextColor={colors.textMuted}
+                            keyboardType="numeric"
+                            autoCorrect={false}
+                            autoComplete="off"
+                            spellCheck={false}
+                            secureTextEntry={!showRegConfirm}
+                            maxLength={6}
+                            style={[styles.input, styles.passwordFlexInput]}
+                            testID="new-account-pin-confirm-input"
+                          />
+                          <Pressable
+                            onPress={() => setShowRegConfirm((s) => !s)}
+                            style={styles.eyeBtn}
+                            accessibilityLabel="Mostrar u ocultar confirmación de PIN"
+                            testID="register-confirm-eye-btn"
+                          >
+                            <Ionicons
+                              name={showRegConfirm ? 'eye-off-outline' : 'eye-outline'}
+                              size={20}
+                              color={colors.textSecondary}
+                            />
+                          </Pressable>
+                        </View>
                       </>
                     ) : (
                       <>
@@ -772,7 +819,7 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
                           <TextInput
                             value={regSecret}
                             onChangeText={(v) => {
-                              setRegSecret(v);
+                              setRegPassSecret(v);
                               if (regError) setRegError(null);
                             }}
                             placeholder="Ej. Nube#Verde94!"
@@ -803,23 +850,37 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
                         <PasswordStrengthMeter password={regSecret} />
 
                         <Text style={styles.label}>Confirma tu contraseña</Text>
-                        <TextInput
-                          value={regConfirm}
-                          onChangeText={(v) => {
-                            setRegConfirm(v);
-                            if (regError) setRegError(null);
-                          }}
-                          placeholder="Vuelve a escribir tu contraseña"
-                          placeholderTextColor={colors.textMuted}
-                          autoCapitalize="none"
-                          autoCorrect={false}
-                          autoComplete="off"
-                          spellCheck={false}
-                          secureTextEntry={!showRegSecret}
-                          maxLength={64}
-                          style={styles.input}
-                          testID="new-account-password-confirm-input"
-                        />
+                        <View style={styles.passwordInputRow}>
+                          <TextInput
+                            value={regConfirm}
+                            onChangeText={(v) => {
+                              setRegPassConfirm(v);
+                              if (regError) setRegError(null);
+                            }}
+                            placeholder="Vuelve a escribir tu contraseña"
+                            placeholderTextColor={colors.textMuted}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                            autoComplete="off"
+                            spellCheck={false}
+                            secureTextEntry={!showRegConfirm}
+                            maxLength={64}
+                            style={[styles.input, styles.passwordFlexInput]}
+                            testID="new-account-password-confirm-input"
+                          />
+                          <Pressable
+                            onPress={() => setShowRegConfirm((s) => !s)}
+                            style={styles.eyeBtn}
+                            accessibilityLabel="Mostrar u ocultar confirmación de contraseña"
+                            testID="register-confirm-eye-btn"
+                          >
+                            <Ionicons
+                              name={showRegConfirm ? 'eye-off-outline' : 'eye-outline'}
+                              size={20}
+                              color={colors.textSecondary}
+                            />
+                          </Pressable>
+                        </View>
                       </>
                     )}
 
@@ -883,8 +944,6 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
                       recMethod,
                       (nextMethod) => {
                         setRecMethod(nextMethod);
-                        setRecSecret('');
-                        setRecConfirm('');
                         setRecError(null);
                       },
                       'recover',
@@ -896,7 +955,7 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
                         <View style={styles.passwordInputRow}>
                           <TextInput
                             value={recSecret}
-                            onChangeText={(v) => setRecSecret(v.replace(/\D/g, '').slice(0, 6))}
+                            onChangeText={(v) => setRecPinSecret(v.replace(/\D/g, '').slice(0, 6))}
                             placeholder="Ej. 4829"
                             placeholderTextColor={colors.textMuted}
                             keyboardType="numeric"
@@ -921,20 +980,33 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
                           </Pressable>
                         </View>
                         <Text style={styles.label}>Confirmar nuevo PIN</Text>
-                        <TextInput
-                          value={recConfirm}
-                          onChangeText={(v) => setRecConfirm(v.replace(/\D/g, '').slice(0, 6))}
-                          placeholder="Repite tu nuevo PIN"
-                          placeholderTextColor={colors.textMuted}
-                          keyboardType="numeric"
-                          autoCorrect={false}
-                          autoComplete="off"
-                          spellCheck={false}
-                          secureTextEntry={!showRecSecret}
-                          maxLength={6}
-                          style={styles.input}
-                          testID="recover-pin-confirm-input"
-                        />
+                        <View style={styles.passwordInputRow}>
+                          <TextInput
+                            value={recConfirm}
+                            onChangeText={(v) => setRecPinConfirm(v.replace(/\D/g, '').slice(0, 6))}
+                            placeholder="Repite tu nuevo PIN"
+                            placeholderTextColor={colors.textMuted}
+                            keyboardType="numeric"
+                            autoCorrect={false}
+                            autoComplete="off"
+                            spellCheck={false}
+                            secureTextEntry={!showRecConfirm}
+                            maxLength={6}
+                            style={[styles.input, styles.passwordFlexInput]}
+                            testID="recover-pin-confirm-input"
+                          />
+                          <Pressable
+                            onPress={() => setShowRecConfirm((s) => !s)}
+                            style={styles.eyeBtn}
+                            accessibilityLabel="Mostrar u ocultar confirmación de PIN"
+                          >
+                            <Ionicons
+                              name={showRecConfirm ? 'eye-off-outline' : 'eye-outline'}
+                              size={20}
+                              color={colors.textSecondary}
+                            />
+                          </Pressable>
+                        </View>
                       </>
                     ) : (
                       <>
@@ -942,7 +1014,7 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
                         <View style={styles.passwordInputRow}>
                           <TextInput
                             value={recSecret}
-                            onChangeText={(v) => setRecSecret(v)}
+                            onChangeText={(v) => setRecPassSecret(v)}
                             placeholder="Ej. Nube#Verde94!"
                             placeholderTextColor={colors.textMuted}
                             autoCapitalize="none"
@@ -968,20 +1040,33 @@ export const AccountSwitcherView: React.FC<AccountSwitcherViewProps> = ({
                         </View>
                         <PasswordStrengthMeter password={recSecret} />
                         <Text style={styles.label}>Confirmar nueva contraseña</Text>
-                        <TextInput
-                          value={recConfirm}
-                          onChangeText={(v) => setRecConfirm(v)}
-                          placeholder="Repite tu nueva contraseña"
-                          placeholderTextColor={colors.textMuted}
-                          autoCapitalize="none"
-                          autoCorrect={false}
-                          autoComplete="off"
-                          spellCheck={false}
-                          secureTextEntry={!showRecSecret}
-                          maxLength={64}
-                          style={styles.input}
-                          testID="recover-password-confirm-input"
-                        />
+                        <View style={styles.passwordInputRow}>
+                          <TextInput
+                            value={recConfirm}
+                            onChangeText={(v) => setRecPassConfirm(v)}
+                            placeholder="Repite tu nueva contraseña"
+                            placeholderTextColor={colors.textMuted}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                            autoComplete="off"
+                            spellCheck={false}
+                            secureTextEntry={!showRecConfirm}
+                            maxLength={64}
+                            style={[styles.input, styles.passwordFlexInput]}
+                            testID="recover-password-confirm-input"
+                          />
+                          <Pressable
+                            onPress={() => setShowRecConfirm((s) => !s)}
+                            style={styles.eyeBtn}
+                            accessibilityLabel="Mostrar u ocultar confirmación de contraseña"
+                          >
+                            <Ionicons
+                              name={showRecConfirm ? 'eye-off-outline' : 'eye-outline'}
+                              size={20}
+                              color={colors.textSecondary}
+                            />
+                          </Pressable>
+                        </View>
                       </>
                     )}
 
@@ -1014,8 +1099,9 @@ const createStyles = (colors: ThemeColors, isWide: boolean) =>
     },
     scrollContent: {
       flexGrow: 1,
-      padding: isWide ? spacing.xxxl : spacing.lg,
-      gap: spacing.xl,
+      paddingHorizontal: isWide ? spacing.xxl : spacing.lg,
+      paddingVertical: isWide ? spacing.lg : spacing.lg,
+      gap: isWide ? spacing.md : spacing.lg,
       justifyContent: isWide ? 'center' : 'flex-start',
     },
     topUtilityBar: {
@@ -1136,8 +1222,8 @@ const createStyles = (colors: ThemeColors, isWide: boolean) =>
       width: '100%',
     },
     authCard: {
-      gap: spacing.lg,
-      padding: isWide ? spacing.xl : spacing.lg,
+      gap: spacing.md,
+      padding: isWide ? spacing.lg : spacing.lg,
     },
     topModeTabs: {
       flexDirection: 'row',
@@ -1348,6 +1434,17 @@ const createStyles = (colors: ThemeColors, isWide: boolean) =>
       borderTopWidth: 1,
       borderTopColor: colors.borderSoft,
       gap: spacing.xs,
+    },
+    confirmCheckRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      paddingVertical: spacing.xs,
+    },
+    confirmCheckText: {
+      ...typography.caption,
+      color: colors.textPrimary,
+      flex: 1,
     },
     errorText: {
       ...typography.caption,

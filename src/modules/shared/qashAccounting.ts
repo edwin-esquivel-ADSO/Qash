@@ -410,8 +410,12 @@ function parseFilterBoundaryMs(raw: string, endOfDay: boolean): number | null {
 export function filterTransactionsList(
   transactions: Transaction[],
   filters: TransactionFilters,
+  categories: Category[] = [],
 ): Transaction[] {
   const query = filters.query?.trim().toLowerCase() ?? '';
+  const digitsQuery = query.replace(/[^\d]/g, '');
+  const isNumericQuery = digitsQuery.length > 0 && /^[\d.,$\s-]+$/.test(query);
+  const categoryNameMap = new Map(categories.map((c) => [c.id, c.nombre.toLowerCase()]));
   const desdeMs = filters.desde ? parseFilterBoundaryMs(filters.desde, false) : null;
   const hastaMs = filters.hasta ? parseFilterBoundaryMs(filters.hasta, true) : null;
 
@@ -433,7 +437,15 @@ export function filterTransactionsList(
       if (query) {
         const desc = tx.descripcion.toLowerCase();
         const loc = (tx.ubicacion ?? '').toLowerCase();
-        return desc.includes(query) || loc.includes(query);
+        const catName = categoryNameMap.get(tx.categoria_id) ?? '';
+        const amountStr = String(tx.monto);
+        const matchesAmount = isNumericQuery && amountStr.includes(digitsQuery);
+        return (
+          desc.includes(query) ||
+          loc.includes(query) ||
+          catName.includes(query) ||
+          matchesAmount
+        );
       }
       return true;
     })
