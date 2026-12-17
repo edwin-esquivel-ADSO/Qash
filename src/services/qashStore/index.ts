@@ -18,3 +18,14 @@ export {
   type QashStoreFacadeDeps,
   type SignInAccountResult,
 } from './qashStoreFacade';
+export {
+  createNotificationUiSessionCoordinator,
+  deleteAccountFromSqliteStore,
+  loadSnapshotFromSqliteIfPresent,
+  NotificationUiSessionCoordinator,
+  parseNotificationEventToPendingItem,
+  syncUserSnapshotToSqliteStore,
+  tryOpenNativeQashStore,
+  type NotificationUiSessionCoordinatorDeps,
+  type NotificationUiSessionSyncInput,
+} from './sqliteUiBridge';

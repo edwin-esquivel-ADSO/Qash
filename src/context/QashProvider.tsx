@@ -37,6 +37,14 @@ import type {
   Transaction,
   UserProfile,
 } from '../types/models';
+import {
+  createNotificationUiSessionCoordinator,
+  deleteAccountFromSqliteStore,
+  syncUserSnapshotToSqliteStore,
+  tryOpenNativeQashStore,
+  type NotificationUiSessionCoordinator,
+  type QashStoreFacade,
+} from '../services/qashStore';
 import type {
   ActionResult,
   CreateAccountResult,
@@ -186,6 +194,8 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
   sessionUnlockedRef.current = sessionUnlockedAccountId;
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
   const pendingOnboardingTokensRef = useRef<Map<string, string>>(new Map());
+  const sqliteStoreRef = useRef<QashStoreFacade | null>(null);
+  const notifCoordinatorRef = useRef<NotificationUiSessionCoordinator | null>(null);
 
   const clearStorageError = useCallback(() => {
     setStorageError(null);
@@ -525,6 +535,9 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         await AsyncStorage.setItem(getAccountSnapshotKey(targetId), JSON.stringify(next));
         await AsyncStorage.setItem(ACCOUNTS_REGISTRY_KEY, JSON.stringify(accountsRef.current));
+        if (sqliteStoreRef.current && next.profile.id !== 'guest') {
+          await syncUserSnapshotToSqliteStore(sqliteStoreRef.current, next).catch(() => undefined);
+        }
       }).catch((error) => {
         console.error('[QashProvider] Error guardando en AsyncStorage:', error);
         setStorageError('No se pudo guardar localmente en el almacenamiento del dispositivo.');
@@ -2104,6 +2117,11 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
           const remaining = currentList.filter((a) => a.id !== accountId);
           await AsyncStorage.removeItem(getAccountSnapshotKey(accountId));
+          if (sqliteStoreRef.current) {
+            await deleteAccountFromSqliteStore(sqliteStoreRef.current, accountId).catch(
+              () => undefined,
+            );
+          }
           await clearStoredPinHash(accountId);
           await clearStoredRecoveryKey(accountId);
           await clearPinLockoutState(accountId);
@@ -2126,6 +2144,70 @@ export const QashProvider: React.FC<{ children: React.ReactNode }> = ({ children
     },
     [enqueueStorageOp, enterGuestState],
   );
+
+  useEffect(() => {
+    let alive = true;
+    notifCoordinatorRef.current = createNotificationUiSessionCoordinator({
+      onPendingNotification: (item, usuarioId) => {
+        if (!alive) return;
+        if (
+          activeAccountIdRef.current !== usuarioId ||
+          sessionUnlockedRef.current !== usuarioId
+        ) {
+          return;
+        }
+        persist((prev) => {
+          if (prev.pendingNotifications.some((n) => n.id === item.id)) {
+            return prev;
+          }
+          return {
+            ...prev,
+            pendingNotifications: [item, ...prev.pendingNotifications],
+          };
+        });
+      },
+    });
+
+    if (Platform.OS !== 'web') {
+      void tryOpenNativeQashStore().then((store) => {
+        if (!alive || !store) return;
+        sqliteStoreRef.current = store;
+        const activeSnap = snapshotRef.current;
+        if (
+          activeAccountIdRef.current &&
+          sessionUnlockedRef.current === activeAccountIdRef.current &&
+          activeSnap.profile.id !== 'guest'
+        ) {
+          void syncUserSnapshotToSqliteStore(store, activeSnap).catch(() => undefined);
+        }
+      });
+    }
+
+    return () => {
+      alive = false;
+      void notifCoordinatorRef.current?.dispose();
+      notifCoordinatorRef.current = null;
+      void sqliteStoreRef.current?.dispose();
+      sqliteStoreRef.current = null;
+    };
+  }, [persist]);
+
+  useEffect(() => {
+    if (!hydrated || !notifCoordinatorRef.current) {
+      return;
+    }
+    const unlocked = Boolean(activeAccountId && sessionUnlockedAccountId === activeAccountId);
+    void notifCoordinatorRef.current.syncSession({
+      usuarioId: activeAccountId,
+      unlocked,
+      notificationsEnabled: Boolean(snapshot.profile.notificaciones_habilitadas),
+    });
+  }, [
+    hydrated,
+    activeAccountId,
+    sessionUnlockedAccountId,
+    snapshot.profile.notificaciones_habilitadas,
+  ]);
 
   const summary = useMemo(() => computeAccountingSummary(snapshot), [snapshot]);
 
