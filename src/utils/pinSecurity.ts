@@ -5,6 +5,7 @@ import { Platform } from 'react-native';
 
 const PIN_HASH_KEY = 'qash_pin_hash_v1';
 const PIN_LOCKOUT_KEY = 'qash_pin_lockout_v1';
+const RECOVERY_HASH_KEY = 'qash_recovery_hash_v1';
 const PRIMARY_LEGACY_IDS = new Set(['default', 'user-1', 'user-local-1']);
 
 function sanitizeAccountScope(userId?: string): string {
@@ -30,7 +31,7 @@ function isLegacyCapableAccount(userId?: string): boolean {
 
 export const PBKDF2_ITERATIONS = 10_000;
 export const MAX_PIN_ATTEMPTS_BEFORE_LOCK = 5;
-const LOCKOUT_DURATIONS_MS = [30_000, 60_000, 120_000, 300_000] as const;
+export const LOCKOUT_DURATIONS_MS = [30_000, 60_000, 120_000, 300_000] as const;
 
 const WEAK_PINS = new Set([
   '0000',
@@ -54,9 +55,39 @@ const WEAK_PINS = new Set([
   '012345',
 ]);
 
+const WEAK_PASSWORD_CORES = new Set([
+  'password',
+  'admin',
+  'qwerty',
+  'qash',
+  'welcome',
+  'secret',
+  'usuario',
+  'clave',
+  'temporal',
+  'contrasena',
+  'test',
+  'demo',
+]);
+
 export interface PinLockoutState {
   failedAttempts: number;
   lockedUntil: number;
+}
+
+const lockoutOpQueues = new Map<string, Promise<unknown>>();
+
+function runSerializedLockout<T>(scopeKey: string, task: () => Promise<T>): Promise<T> {
+  const prev = lockoutOpQueues.get(scopeKey) ?? Promise.resolve();
+  const next = prev.then(task, task);
+  lockoutOpQueues.set(
+    scopeKey,
+    next.then(
+      () => undefined,
+      () => undefined,
+    ),
+  );
+  return next;
 }
 
 const SHA256_K = new Uint32Array([
@@ -96,8 +127,14 @@ function sha256Bytes(message: Uint8Array): Uint8Array {
       w[i] = view.getUint32(offset + i * 4, false);
     }
     for (let i = 16; i < 64; i += 1) {
-      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
-      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+      const s0 =
+        ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^
+        ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^
+        (w[i - 15] >>> 3);
+      const s1 =
+        ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^
+        ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^
+        (w[i - 2] >>> 10);
       w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
     }
 
@@ -202,12 +239,20 @@ function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function normalizeSecretInput(secret: string): string {
+  if (typeof secret !== 'string') return '';
+  if (/^\s*\d+\s*$/.test(secret)) {
+    return secret.trim();
+  }
+  return secret;
+}
+
 async function derivePbkdf2Sha256Hex(
-  pin: string,
+  secret: string,
   saltHex: string,
   iterations: number,
 ): Promise<string> {
-  const passwordBytes = utf8EncodeBytes(pin);
+  const passwordBytes = utf8EncodeBytes(secret);
   const saltBytes = hexToBytes(saltHex);
   if (!saltBytes || saltBytes.length === 0) {
     throw new Error('Sal criptográfica inválida.');
@@ -241,7 +286,6 @@ async function derivePbkdf2Sha256Hex(
     return bytesToHex(new Uint8Array(derivedBits));
   }
 
-  // Fallback RFC 2898 PBKDF2-HMAC-SHA256 determinista en JS puro (p. ej. Hermes sin SubtleCrypto)
   const block1Input = new Uint8Array(saltBytes.length + 4);
   block1Input.set(saltBytes);
   block1Input[saltBytes.length] = 0;
@@ -261,7 +305,7 @@ async function derivePbkdf2Sha256Hex(
 }
 
 /**
- * Lee/escribe secretos de PIN exigiendo SecureStore (Keystore/Keychain) en móvil sin degradar
+ * Lee y escribe secretos exigiendo SecureStore (Keystore/Keychain) en móvil sin degradar
  * silenciosamente a AsyncStorage no cifrado.
  */
 async function setSecureItem(key: string, value: string): Promise<void> {
@@ -300,6 +344,7 @@ async function deleteSecureItem(key: string): Promise<void> {
       );
     }
     await SecureStore.deleteItemAsync(key);
+    return;
   }
   await AsyncStorage.removeItem(`@${key}`);
 }
@@ -313,10 +358,13 @@ export function isWeakPin(rawPin: string): boolean {
 }
 
 export function isWeakPassword(rawPassword: string): boolean {
-  const lower = rawPassword.trim().toLowerCase();
-  if (lower.length < 8) return true;
-  if (['password', '12345678', 'qwerty12', 'admin123', 'qash1234'].includes(lower)) return true;
-  if (/^(.)\1+$/.test(lower)) return true;
+  const normalized = typeof rawPassword === 'string' ? rawPassword.toLowerCase() : '';
+  const trimmed = normalized.trim();
+  if (trimmed.length < 8) return true;
+  if (['password', '12345678', 'qwerty12', 'admin123', 'qash1234'].includes(trimmed)) return true;
+  if (/^(.)\1+$/.test(trimmed) || /(.)\1{4,}/.test(trimmed)) return true;
+  const alphaCore = trimmed.replace(/[^a-z]/g, '');
+  if (alphaCore && WEAK_PASSWORD_CORES.has(alphaCore)) return true;
   return false;
 }
 
@@ -325,6 +373,9 @@ export function validateNewPin(rawPin: string): {
   clean?: string;
   error?: string;
 } {
+  if (typeof rawPin !== 'string') {
+    return { valid: false, error: 'El PIN debe tener entre 4 y 6 dígitos numéricos.' };
+  }
   const clean = rawPin.trim();
   if (!/^\d{4,6}$/.test(clean)) {
     return { valid: false, error: 'El PIN debe tener entre 4 y 6 dígitos numéricos.' };
@@ -338,7 +389,128 @@ export function validateNewPin(rawPin: string): {
   return { valid: true, clean };
 }
 
-export function validateAccessSecret(rawSecret: string): {
+export function validateStrongPassword(rawPassword: string): {
+  valid: boolean;
+  clean?: string;
+  error?: string;
+} {
+  if (typeof rawPassword !== 'string') {
+    return { valid: false, error: 'Ingresa una contraseña segura.' };
+  }
+  if (rawPassword.length === 0 || !rawPassword.trim()) {
+    return { valid: false, error: 'Ingresa una contraseña segura.' };
+  }
+  if (rawPassword.length < 8 || rawPassword.length > 64) {
+    return {
+      valid: false,
+      error: 'La contraseña debe tener entre 8 y 64 caracteres.',
+    };
+  }
+  if (
+    !/[a-zA-Z]/.test(rawPassword) ||
+    !/\d/.test(rawPassword) ||
+    !/[^a-zA-Z0-9\s]/.test(rawPassword)
+  ) {
+    return {
+      valid: false,
+      error: 'Mezcla letras, números y al menos un símbolo único (ej. ! @ # $ % *).',
+    };
+  }
+  if (isWeakPassword(rawPassword)) {
+    return {
+      valid: false,
+      error: 'Evita contraseñas obvias, nombres comunes o caracteres repetidos.',
+    };
+  }
+  return { valid: true, clean: rawPassword };
+}
+
+export interface PasswordStrengthReport {
+  score: 0 | 1 | 2 | 3 | 4;
+  label: 'Muy débil' | 'Débil' | 'Media' | 'Fuerte' | 'Muy fuerte';
+  percent: number;
+  checks: {
+    minLength: boolean;
+    hasLetters: boolean;
+    hasMixedCase: boolean;
+    hasNumbers: boolean;
+    hasUniqueSymbol: boolean;
+    noWeakPattern: boolean;
+  };
+}
+
+export function evaluatePasswordStrength(rawPassword: string): PasswordStrengthReport {
+  const source = typeof rawPassword === 'string' ? rawPassword : '';
+  const minLength = source.length >= 8;
+  const hasLetters = /[a-zA-Z]/.test(source);
+  const hasMixedCase = /[a-z]/.test(source) && /[A-Z]/.test(source);
+  const hasNumbers = /\d/.test(source);
+  const uniqueSymbols = new Set(source.match(/[^a-zA-Z0-9\s]/g) ?? []);
+  const hasUniqueSymbol = uniqueSymbols.size >= 1;
+  const weakPattern = isWeakPassword(source);
+  const noWeakPattern = Boolean(source.trim()) && !weakPattern;
+  const checks = {
+    minLength,
+    hasLetters,
+    hasMixedCase,
+    hasNumbers,
+    hasUniqueSymbol,
+    noWeakPattern,
+  };
+
+  if (!source.trim()) {
+    return {
+      score: 0,
+      label: 'Muy débil',
+      percent: 8,
+      checks,
+    };
+  }
+
+  let points = 0;
+  if (minLength) points += 1;
+  if (source.length >= 12) points += 1;
+  if (hasLetters && hasMixedCase) points += 1;
+  if (hasNumbers) points += 1;
+  if (hasUniqueSymbol) points += 1;
+  if (uniqueSymbols.size >= 2) points += 1;
+
+  if (!minLength || !hasLetters || weakPattern) {
+    return {
+      score: 1,
+      label: 'Débil',
+      percent: 25,
+      checks,
+    };
+  }
+  if (!hasNumbers || !hasUniqueSymbol || points <= 3) {
+    return {
+      score: 2,
+      label: 'Media',
+      percent: 55,
+      checks,
+    };
+  }
+  if (points <= 4) {
+    return {
+      score: 3,
+      label: 'Fuerte',
+      percent: 80,
+      checks,
+    };
+  }
+  return {
+    score: 4,
+    label: 'Muy fuerte',
+    percent: 100,
+    checks,
+  };
+}
+
+export function validateAccessSecret(
+  rawSecret: string,
+  expectedKind?: 'pin' | 'password',
+): {
   valid: boolean;
   clean?: string;
   kind?: 'pin' | 'password';
@@ -347,29 +519,20 @@ export function validateAccessSecret(rawSecret: string): {
   if (typeof rawSecret !== 'string') {
     return { valid: false, error: 'Ingresa un PIN o contraseña válida.' };
   }
-  const clean = rawSecret.trim();
-  if (!clean) {
+  if (!rawSecret.trim()) {
     return { valid: false, error: 'El PIN o contraseña no puede estar vacío.' };
   }
-  if (/^\d+$/.test(clean)) {
-    const pinCheck = validateNewPin(clean);
+  const pureDigits = /^\s*\d+\s*$/.test(rawSecret);
+  if (expectedKind === 'pin' || (!expectedKind && pureDigits)) {
+    const pinCheck = validateNewPin(rawSecret);
     return pinCheck.valid
       ? { valid: true, clean: pinCheck.clean, kind: 'pin' }
       : { valid: false, error: pinCheck.error };
   }
-  if (clean.length < 8 || clean.length > 64) {
-    return {
-      valid: false,
-      error: 'La contraseña debe tener entre 8 y 64 caracteres (o usa PIN numérico de 4 a 6 dígitos).',
-    };
-  }
-  if (!/[a-zA-Z]/.test(clean) || !/\d/.test(clean) || isWeakPassword(clean)) {
-    return {
-      valid: false,
-      error: 'Usa al menos 8 caracteres combinando letras y números (evita claves obvias).',
-    };
-  }
-  return { valid: true, clean, kind: 'password' };
+  const passCheck = validateStrongPassword(rawSecret);
+  return passCheck.valid
+    ? { valid: true, clean: passCheck.clean, kind: 'password' }
+    : { valid: false, error: passCheck.error };
 }
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -391,13 +554,17 @@ export function getLockoutDurationMs(failedAttempts: number): number {
 }
 
 export async function hashPinWithSalt(pin: string, existingSaltHex?: string): Promise<string> {
+  const normalized = normalizeSecretInput(pin);
   const saltHex = existingSaltHex ?? bytesToHex(await Crypto.getRandomBytesAsync(16));
-  const derivedHex = await derivePbkdf2Sha256Hex(pin.trim(), saltHex, PBKDF2_ITERATIONS);
+  const derivedHex = await derivePbkdf2Sha256Hex(normalized, saltHex, PBKDF2_ITERATIONS);
   return `pbkdf2_sha256$${PBKDF2_ITERATIONS}$${saltHex}$${derivedHex}`;
 }
 
 export async function verifyPinAgainstHash(pin: string, storedHash: string): Promise<boolean> {
-  const cleanPin = pin.trim();
+  if (typeof pin !== 'string' || typeof storedHash !== 'string' || !storedHash) {
+    return false;
+  }
+  const normalized = normalizeSecretInput(pin);
   const parts = storedHash.split('$');
 
   if (parts.length === 4 && parts[0] === 'pbkdf2_sha256') {
@@ -413,15 +580,15 @@ export async function verifyPinAgainstHash(pin: string, storedHash: string): Pro
     ) {
       return false;
     }
-    const derived = await derivePbkdf2Sha256Hex(cleanPin, saltHex, iterations);
+    const derived = await derivePbkdf2Sha256Hex(normalized, saltHex, iterations);
     return constantTimeEqual(derived, expectedHex);
   }
 
-  // Compatibilidad controlada solo para lectura de hashes heredados sha256$<salt>$<digest>
+  // Compatibilidad controlada para hashes heredados sha256$<salt>$<digest>
   if (parts.length === 3 && parts[0] === 'sha256' && parts[1] && parts[2]) {
     const digest = await Crypto.digestStringAsync(
       Crypto.CryptoDigestAlgorithm.SHA256,
-      `${parts[1]}:${cleanPin}`,
+      `${parts[1]}:${normalized.trim()}`,
     );
     return constantTimeEqual(`sha256$${parts[1]}$${digest}`, storedHash);
   }
@@ -429,8 +596,12 @@ export async function verifyPinAgainstHash(pin: string, storedHash: string): Pro
   return false;
 }
 
+export async function performDummyPbkdf2Work(): Promise<void> {
+  await derivePbkdf2Sha256Hex('dummy-anti-enum', '00112233445566778899aabbccddeeff', PBKDF2_ITERATIONS);
+}
+
 export async function savePinHash(pin: string, userId?: string): Promise<string> {
-  const hash = await hashPinWithSalt(pin.trim());
+  const hash = await hashPinWithSalt(pin);
   await setSecureItem(getPinHashStorageKey(userId), hash);
   return hash;
 }
@@ -459,12 +630,11 @@ export async function verifyStoredPin(pin: string, userId?: string): Promise<boo
   const stored = await getStoredPinHash(userId);
   if (!stored) return false;
   const ok = await verifyPinAgainstHash(pin, stored);
-  // Migración automática transparente de hash SHA-256 heredado a PBKDF2-HMAC-SHA256 al validar con éxito
   if (ok && stored.startsWith('sha256$')) {
     try {
       await savePinHash(pin, userId);
     } catch {
-      // No impedir el desbloqueo si ya verificó correctamente; reintentar luego.
+      // No impedir el desbloqueo si ya verificó; reintentar luego.
     }
   }
   return ok;
@@ -477,7 +647,46 @@ export async function clearStoredPinHash(userId?: string): Promise<void> {
   }
 }
 
-export async function loadPinLockoutState(userId?: string): Promise<PinLockoutState> {
+function getRecoveryHashStorageKey(userId?: string): string {
+  return `${RECOVERY_HASH_KEY}__${sanitizeAccountScope(userId)}`;
+}
+
+export async function generateRecoveryKeyCode(): Promise<string> {
+  const bytes = await Crypto.getRandomBytesAsync(16);
+  const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  let body = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    body += alphabet[bytes[i] % alphabet.length];
+  }
+  return `QASH-${body.slice(0, 4)}-${body.slice(4, 8)}-${body.slice(8, 12)}-${body.slice(12, 16)}`;
+}
+
+export async function saveRecoveryKeyHash(rawKey: string, userId?: string): Promise<string> {
+  const normalized = rawKey.trim().toUpperCase();
+  const hash = await hashPinWithSalt(normalized);
+  await setSecureItem(getRecoveryHashStorageKey(userId), hash);
+  return hash;
+}
+
+export async function hasStoredRecoveryKey(userId?: string): Promise<boolean> {
+  const hash = await getSecureItem(getRecoveryHashStorageKey(userId));
+  return Boolean(hash && hash.startsWith('pbkdf2_sha256$'));
+}
+
+export async function verifyStoredRecoveryKey(rawKey: string, userId?: string): Promise<boolean> {
+  const stored = await getSecureItem(getRecoveryHashStorageKey(userId));
+  if (!stored) return false;
+  return verifyPinAgainstHash(rawKey.trim().toUpperCase(), stored);
+}
+
+export async function clearStoredRecoveryKey(userId?: string): Promise<void> {
+  await deleteSecureItem(getRecoveryHashStorageKey(userId));
+}
+
+export async function loadPinLockoutState(
+  userId?: string,
+  nowMs: () => number = () => Date.now(),
+): Promise<PinLockoutState> {
   const scopedKey = getPinLockoutStorageKey(userId);
   let raw = await getSecureItem(scopedKey);
   if (!raw && scopedKey !== PIN_LOCKOUT_KEY && isLegacyCapableAccount(userId)) {
@@ -495,19 +704,19 @@ export async function loadPinLockoutState(userId?: string): Promise<PinLockoutSt
       Number.isFinite(parsed.failedAttempts) &&
       parsed.failedAttempts >= 0
         ? Math.floor(parsed.failedAttempts)
-        : 0;
+        : MAX_PIN_ATTEMPTS_BEFORE_LOCK;
     const lockedUntil =
       typeof parsed.lockedUntil === 'number' &&
       Number.isFinite(parsed.lockedUntil) &&
       parsed.lockedUntil >= 0
         ? parsed.lockedUntil
-        : 0;
+        : nowMs() + LOCKOUT_DURATIONS_MS[0];
     return { failedAttempts, lockedUntil };
   } catch (error) {
     console.error('[PinSecurity] Estado de intentos corrupto:', error);
     return {
       failedAttempts: MAX_PIN_ATTEMPTS_BEFORE_LOCK,
-      lockedUntil: Date.now() + LOCKOUT_DURATIONS_MS[0],
+      lockedUntil: nowMs() + LOCKOUT_DURATIONS_MS[0],
     };
   }
 }
@@ -517,26 +726,35 @@ export async function savePinLockoutState(state: PinLockoutState, userId?: strin
 }
 
 export async function clearPinLockoutState(userId?: string): Promise<void> {
-  await deleteSecureItem(getPinLockoutStorageKey(userId));
-  if (isLegacyCapableAccount(userId)) {
-    await deleteSecureItem(PIN_LOCKOUT_KEY);
-  }
+  const scopedKey = getPinLockoutStorageKey(userId);
+  await runSerializedLockout(scopedKey, async () => {
+    await deleteSecureItem(scopedKey);
+    if (isLegacyCapableAccount(userId)) {
+      await deleteSecureItem(PIN_LOCKOUT_KEY);
+    }
+  });
 }
 
-export async function recordPinFailureAttempt(userId?: string): Promise<{
+export async function recordPinFailureAttempt(
+  userId?: string,
+  nowMs: () => number = () => Date.now(),
+): Promise<{
   failedAttempts: number;
   lockedUntil: number;
   lockDurationSeconds: number;
 }> {
-  const current = await loadPinLockoutState(userId);
-  const now = Date.now();
-  const nextAttempts = current.failedAttempts + 1;
-  const delayMs = getLockoutDurationMs(nextAttempts);
-  const nextLockedUntil = delayMs > 0 ? now + delayMs : 0;
-  await savePinLockoutState({ failedAttempts: nextAttempts, lockedUntil: nextLockedUntil }, userId);
-  return {
-    failedAttempts: nextAttempts,
-    lockedUntil: nextLockedUntil,
-    lockDurationSeconds: Math.ceil(delayMs / 1000),
-  };
+  const scopedKey = getPinLockoutStorageKey(userId);
+  return await runSerializedLockout(scopedKey, async () => {
+    const current = await loadPinLockoutState(userId, nowMs);
+    const now = nowMs();
+    const nextAttempts = current.failedAttempts + 1;
+    const delayMs = getLockoutDurationMs(nextAttempts);
+    const nextLockedUntil = delayMs > 0 ? now + delayMs : 0;
+    await savePinLockoutState({ failedAttempts: nextAttempts, lockedUntil: nextLockedUntil }, userId);
+    return {
+      failedAttempts: nextAttempts,
+      lockedUntil: nextLockedUntil,
+      lockDurationSeconds: Math.ceil(delayMs / 1000),
+    };
+  });
 }

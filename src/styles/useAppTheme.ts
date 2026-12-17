@@ -7,15 +7,15 @@ export function useAppTheme(): {
   isDark: boolean;
   toggleTheme: () => void;
 } {
-  const { profile, updateProfile } = useQash();
+  const { profile, setThemeMode } = useQash();
   const mode = profile.tema ?? 'claro';
 
   return useMemo(
     () => ({
       colors: getThemeColors(mode),
       isDark: mode === 'oscuro',
-      toggleTheme: () => updateProfile({ tema: mode === 'oscuro' ? 'claro' : 'oscuro' }),
+      toggleTheme: () => setThemeMode(mode === 'oscuro' ? 'claro' : 'oscuro'),
     }),
-    [mode, updateProfile],
+    [mode, setThemeMode],
   );
 }

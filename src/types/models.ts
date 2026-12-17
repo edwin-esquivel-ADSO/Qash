@@ -1,6 +1,8 @@
 export type CurrencyCode = 'COP' | 'USD' | 'EUR';
 export type ThemeMode = 'claro' | 'oscuro';
 export type SavingsRuleMode = 'porcentaje' | 'fijo';
+export type AccessMethod = 'pin' | 'password';
+export type ExportPeriod = 'todo' | 'mes' | 'semana' | 'hoy';
 
 export type TransactionType = 'ingreso' | 'gasto';
 export type TransactionOrigin = 'manual' | 'notificacion';
@@ -23,6 +25,9 @@ export interface UserProfile {
   pin_habilitado: boolean;
   /** @deprecated Solo compatibilidad temporal con snapshots antiguos. Nunca se persiste ni se exporta en texto plano. */
   pin_codigo?: string;
+  auth_method?: AccessMethod;
+  avatar_icono?: string;
+  avatar_imagen_uri?: string;
   biometria_habilitada: boolean;
   notificaciones_habilitadas: boolean;
 }
@@ -141,6 +146,9 @@ export interface LocalAccountSummary {
   moneda: CurrencyCode;
   tema: ThemeMode;
   pin_habilitado: boolean;
+  auth_method?: AccessMethod;
+  avatar_icono?: string;
+  avatar_imagen_uri?: string;
   biometria_habilitada: boolean;
   created_at: string;
   last_active_at: string;

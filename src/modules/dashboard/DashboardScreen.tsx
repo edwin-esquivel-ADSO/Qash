@@ -1,25 +1,28 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { EmptyState } from '../../components/EmptyState';
 import { PrimaryButton } from '../../components/PrimaryButton';
 import { QashCard } from '../../components/QashCard';
 import { StatusBadge } from '../../components/StatusBadge';
+import { UserAvatarBadge } from '../../components/UserAvatarBadge';
 import { useQash } from '../../context/QashProvider';
 import { radii, spacing, typography, type ThemeColors } from '../../styles/theme';
 import { useAppTheme } from '../../styles/useAppTheme';
-import type { TransactionType } from '../../types/models';
+import type { LoanDirection, TransactionType } from '../../types/models';
 import { buildExpenseBreakdown, formatCurrency, formatShortDate } from '../../utils/formatters';
 import { CategoryDonutChart } from './CategoryDonutChart';
 
 interface DashboardScreenProps {
   onOpenQuickAdd: (initialType: TransactionType) => void;
   onNavigateTab: (tab: 'history' | 'loans' | 'savings' | 'profile') => void;
+  onNavigateLoans?: (direction: 'todos' | LoanDirection) => void;
 }
 
 export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   onOpenQuickAdd,
   onNavigateTab,
+  onNavigateLoans,
 }) => {
   const {
     profile,
@@ -33,6 +36,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   } = useQash();
 
   const { colors, isDark, toggleTheme } = useAppTheme();
+  const { width } = useWindowDimensions();
+  const isWideWeb = Platform.OS === 'web' && width >= 900;
   const styles = useMemo(() => createStyles(colors), [colors]);
 
   const [selectedNotifId, setSelectedNotifId] = useState<string | null>(null);
@@ -78,12 +83,33 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       contentContainerStyle={styles.content}
       showsVerticalScrollIndicator={false}
     >
-      {/* Encabezado interactivo con cambio rápido de tema */}
+      {/* Encabezado interactivo con avatar y cambio rápido de tema */}
       <View style={styles.headerRow}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.greeting}>Hola, {profile.nombre.split(' ')[0]}</Text>
-          <Text style={styles.subtitle}>Tu dinero en tiempo real · {profile.moneda}</Text>
-        </View>
+        <Pressable
+          onPress={() => onNavigateTab('profile')}
+          style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minWidth: 0 }}
+          accessibilityLabel="Ir al perfil de usuario"
+        >
+          <UserAvatarBadge
+            name={profile.nombre}
+            imageUri={profile.avatar_imagen_uri}
+            iconName={profile.avatar_icono}
+            size={40}
+          />
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <View style={styles.greetingInline}>
+              <Text style={styles.greeting} numberOfLines={1}>
+                Hola, {profile.nombre.split(' ')[0]}
+              </Text>
+              <View style={styles.currencyPill}>
+                <Text style={styles.currencyPillText}>{profile.moneda}</Text>
+              </View>
+            </View>
+            <Text style={styles.subtitle} numberOfLines={1}>
+              Tu dinero en tiempo real
+            </Text>
+          </View>
+        </Pressable>
 
         <View style={styles.headerActions}>
           <Pressable
@@ -114,14 +140,27 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       <QashCard elevated style={styles.heroCard}>
         <View style={styles.heroTopRow}>
           <Text style={styles.heroLabel}>Saldo Disponible Real</Text>
-          <StatusBadge label="Offline-First · $0 Costo" tone="success" />
+          <StatusBadge label="100% tuyo · Sin internet" tone="success" />
         </View>
-        <Text style={styles.heroAmount}>
+        <Text
+          style={[
+            styles.heroAmount,
+            summary.saldo_disponible < 0 && { color: colors.expense },
+          ]}
+        >
           {formatCurrency(summary.saldo_disponible, profile.moneda)}
         </Text>
         <Text style={styles.heroHelper}>
-          Excluye ahorro reservado y préstamos por cobrar pendientes
+          Dinero libre para gastar hoy (sin contar tu ahorro reservado ni lo que prestaste)
         </Text>
+        {summary.saldo_disponible < 0 && (
+          <View style={styles.overdraftBanner} testID="dashboard-overdraft-banner">
+            <Ionicons name="warning-outline" size={16} color={colors.expense} />
+            <Text style={styles.overdraftText}>
+              Tu saldo quedó en negativo porque registraste más salidas que dinero disponible.
+            </Text>
+          </View>
+        )}
 
         <View style={styles.quickActionRow}>
           <PrimaryButton
@@ -160,14 +199,20 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             <View style={[styles.iconCircle, { backgroundColor: colors.expenseSoft }]}>
               <Ionicons name="trending-down-outline" size={18} color={colors.expense} />
             </View>
-            <Text style={styles.metricLabel}>Gastado en Periodo</Text>
+            <Text style={styles.metricLabel}>Gastos Acumulados</Text>
             <Text style={[styles.metricValue, { color: colors.expense }]}>
               {formatCurrency(summary.total_gastos, profile.moneda)}
             </Text>
           </QashCard>
         </Pressable>
 
-        <Pressable style={styles.metricHalf} onPress={() => onNavigateTab('loans')}>
+        <Pressable
+          style={styles.metricHalf}
+          onPress={() =>
+            onNavigateLoans ? onNavigateLoans('por_cobrar') : onNavigateTab('loans')
+          }
+          testID="dashboard-card-receivable"
+        >
           <QashCard style={styles.metricCard}>
             <View style={[styles.iconCircle, { backgroundColor: colors.accentSoft }]}>
               <Ionicons name="arrow-up-circle-outline" size={18} color={colors.accent} />
@@ -179,7 +224,13 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           </QashCard>
         </Pressable>
 
-        <Pressable style={styles.metricHalf} onPress={() => onNavigateTab('loans')}>
+        <Pressable
+          style={styles.metricHalf}
+          onPress={() =>
+            onNavigateLoans ? onNavigateLoans('por_pagar') : onNavigateTab('loans')
+          }
+          testID="dashboard-card-payable"
+        >
           <QashCard style={styles.metricCard}>
             <View style={[styles.iconCircle, { backgroundColor: colors.warningSoft }]}>
               <Ionicons name="arrow-down-circle-outline" size={18} color={colors.warning} />
@@ -200,7 +251,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
               <View style={styles.notifTitleWrap}>
                 <Ionicons name="notifications-outline" size={18} color={colors.accent} />
                 <Text style={styles.notifTitle}>
-                  Notificación {firstPending.app_origen.toUpperCase()} detectada (Gratis)
+                  Movimiento {firstPending.app_origen.toUpperCase()} detectado
                 </Text>
               </View>
               <StatusBadge
@@ -213,6 +264,12 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
               {firstPending.tipo === 'gasto' ? '-' : '+'}
               {formatCurrency(firstPending.monto, profile.moneda)}
             </Text>
+            {firstPending.tipo === 'gasto' && firstPending.monto > summary.saldo_disponible && (
+              <Text style={styles.notifOverdraftHint}>
+                Aviso: confirmar este gasto dejará tu saldo disponible en{' '}
+                {formatCurrency(summary.saldo_disponible - firstPending.monto, profile.moneda)}.
+              </Text>
+            )}
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>
               {pendingCategories.map((cat) => {
                 const active = activeCategoryForNotif === cat.id;
@@ -280,9 +337,13 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             <View style={styles.notifHeader}>
               <View style={styles.notifTitleWrap}>
                 <Ionicons name="notifications-outline" size={18} color={colors.primary} />
-                <Text style={styles.notifTitle}>Escucha de notificaciones lista (Android)</Text>
+                <Text style={styles.notifTitle}>
+                  {Platform.OS === 'web'
+                    ? 'Lectura automática de bancos disponible en la app para Android'
+                    : 'Detección automática de alertas bancarias activa (Android)'}
+                </Text>
               </View>
-              {__DEV__ && (
+              {__DEV__ && Platform.OS !== 'web' && (
                 <Pressable
                   onPress={() =>
                     simulateIncomingNotification({
@@ -335,7 +396,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           <EmptyState
             icon="receipt-outline"
             title="Sin movimientos registrados"
-            subtitle="Toca el botón flotante + para registrar un gasto o ingreso."
+            subtitle={
+              isWideWeb
+                ? 'Pulsa «+ Nuevo movimiento» para registrar tu primer gasto o ingreso.'
+                : 'Toca el botón + para registrar un gasto o ingreso.'
+            }
           />
         ) : (
           <View style={styles.txList}>
@@ -412,9 +477,9 @@ const createStyles = (colors: ThemeColors) =>
     themeToggleBtn: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 6,
-      paddingHorizontal: spacing.md,
-      paddingVertical: spacing.sm,
+      gap: 4,
+      paddingHorizontal: spacing.sm + 2,
+      paddingVertical: spacing.xs + 2,
       borderRadius: radii.pill,
       backgroundColor: colors.primarySoft,
       borderWidth: 1,
@@ -425,9 +490,50 @@ const createStyles = (colors: ThemeColors) =>
       color: colors.primary,
       fontWeight: '700',
     },
+    greetingInline: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+    },
+    currencyPill: {
+      paddingHorizontal: 6,
+      paddingVertical: 2,
+      borderRadius: radii.pill,
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.borderSoft,
+    },
+    currencyPillText: {
+      ...typography.micro,
+      color: colors.primary,
+      fontWeight: '700',
+    },
     greeting: {
       ...typography.h1,
       color: colors.textPrimary,
+      flexShrink: 1,
+    },
+    overdraftBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+      backgroundColor: colors.expenseSoft,
+      borderRadius: radii.sm,
+      padding: spacing.sm,
+    },
+    overdraftText: {
+      ...typography.micro,
+      color: colors.expense,
+      fontWeight: '600',
+      flex: 1,
+    },
+    notifOverdraftHint: {
+      ...typography.micro,
+      color: colors.warning,
+      backgroundColor: colors.warningSoft,
+      padding: spacing.xs,
+      borderRadius: radii.sm,
+      fontWeight: '600',
     },
     subtitle: {
       ...typography.caption,
