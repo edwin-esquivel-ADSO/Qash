@@ -1,22 +1,21 @@
-import { assertSafeUserId, INITIAL_CATEGORIES } from '../../database';
+import { assertSafeUserId } from '../../database/multiUserHelpers';
+import { INITIAL_CATEGORIES } from '../../database/seed';
 import type {
   Loan,
   LoanPayment,
   PendingNotificationItem,
   QashSnapshot,
 } from '../../types/models';
-import {
-  notificationListenerBridge,
-  parseBankNotification,
-  type IQashNotificationBridge,
-  type RawBankNotificationEvent,
-} from '../notifications';
-import {
-  isSqliteStorageAvailable,
-  openQashStoreFacade,
-  type OpenQashStoreOptions,
-  type QashStoreFacade,
-} from './qashStoreFacade';
+import { parseBankNotification } from '../notifications/bankRegexParser';
+import type {
+  IQashNotificationBridge,
+  RawBankNotificationEvent,
+} from '../notifications/constants';
+import { notificationListenerBridge } from '../notifications/notificationBridge';
+import { tryOpenNativeQashStore } from './nativeStoreLoader';
+import type { QashStoreFacade } from './qashStoreFacade';
+
+export { tryOpenNativeQashStore };
 
 const MAX_BRIDGE_SEEN_KEYS = 200;
 const DEFAULT_CATEGORY_IDS = new Set(INITIAL_CATEGORIES.map((c) => c.id));
@@ -260,23 +259,6 @@ export function createNotificationUiSessionCoordinator(
   deps: NotificationUiSessionCoordinatorDeps,
 ): NotificationUiSessionCoordinator {
   return new NotificationUiSessionCoordinator(deps);
-}
-
-/**
- * Abre la fachada SQLite nativa solo cuando el entorno la soporta (Android/iOS),
- * devolviendo `null` sin lanzar excepción en Web o entornos de prueba sin binario nativo.
- */
-export async function tryOpenNativeQashStore(
-  options: OpenQashStoreOptions = {},
-): Promise<QashStoreFacade | null> {
-  if (!isSqliteStorageAvailable()) {
-    return null;
-  }
-  try {
-    return await openQashStoreFacade(options);
-  } catch {
-    return null;
-  }
 }
 
 /**

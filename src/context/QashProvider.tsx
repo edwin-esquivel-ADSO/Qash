@@ -37,14 +37,14 @@ import type {
   Transaction,
   UserProfile,
 } from '../types/models';
+import type { QashStoreFacade } from '../services/qashStore/qashStoreFacade';
 import {
   createNotificationUiSessionCoordinator,
   deleteAccountFromSqliteStore,
   syncUserSnapshotToSqliteStore,
   tryOpenNativeQashStore,
   type NotificationUiSessionCoordinator,
-  type QashStoreFacade,
-} from '../services/qashStore';
+} from '../services/qashStore/sqliteUiBridge';
 import type {
   ActionResult,
   CreateAccountResult,
