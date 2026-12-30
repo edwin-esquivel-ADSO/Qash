@@ -35,7 +35,11 @@
       "adaptiveIcon": {
         "foregroundImage": "./src/assets/logos/qash-adaptive-icon.png",
         "backgroundColor": "#0B1220"
-      }
+      },
+      "permissions": [
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT"
+      ]
     },
     "ios": {
       "bundleIdentifier": "com.adso.qash",
@@ -43,15 +47,21 @@
         "NSPrivacyAccessedAPITypes": [
           {
             "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryUserDefaults",
-            "NSPrivacyAccessedAPITypeReasons": ["CA92.1"]
+            "NSPrivacyAccessedAPITypeReasons": [
+              "CA92.1"
+            ]
           },
           {
             "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryFileTimestamp",
-            "NSPrivacyAccessedAPITypeReasons": ["C617.1"]
+            "NSPrivacyAccessedAPITypeReasons": [
+              "C617.1"
+            ]
           },
           {
             "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryDiskSpace",
-            "NSPrivacyAccessedAPITypeReasons": ["E174.1"]
+            "NSPrivacyAccessedAPITypeReasons": [
+              "E174.1"
+            ]
           }
         ]
       }
@@ -72,6 +82,12 @@
       ],
       "expo-secure-store",
       "./src/services/notifications/withQashNotificationListener"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "ba368597-245f-4b7d-90aa-306fbb700b9e"
+      }
+    },
+    "owner": "alejostack"
   }
 }
