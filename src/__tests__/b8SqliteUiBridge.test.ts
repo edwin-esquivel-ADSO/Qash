@@ -285,6 +285,9 @@ describe('[B8] Integración SQLite, Bandeja de Notificaciones 1-Toque y Checklis
       await syncUserSnapshotToSqliteStore(store, snapA);
       await syncUserSnapshotToSqliteStore(store, snapB);
 
+      // Al sincronizar cuentas reales, el placeholder semilla vacío ('user-1') queda eliminado de SQLite
+      expect(await loadSnapshotFromSqliteIfPresent(store, 'user-1')).toBeNull();
+
       const loadedA = await loadSnapshotFromSqliteIfPresent(store, 'usr-alpha');
       const loadedB = await loadSnapshotFromSqliteIfPresent(store, 'usr-beta');
       expect(loadedA?.profile.email).toBe('alpha@gmail.com');

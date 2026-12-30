@@ -340,6 +340,20 @@ export async function syncUserSnapshotToSqliteStore(
       );
     }
 
+    // Limpiar cuenta semilla vacía ('user-1') si aún no ha sido usada por nadie real
+    if (userId !== 'user-1') {
+      await store.db.runAsync(
+        `DELETE FROM usuarios
+         WHERE id = 'user-1'
+           AND COALESCE(TRIM(email), '') = ''
+           AND pin_habilitado = 0
+           AND NOT EXISTS (SELECT 1 FROM transacciones WHERE usuario_id = 'user-1')
+           AND NOT EXISTS (SELECT 1 FROM prestamos WHERE usuario_id = 'user-1')
+           AND NOT EXISTS (SELECT 1 FROM metas_ahorro WHERE usuario_id = 'user-1')
+           AND NOT EXISTS (SELECT 1 FROM notificaciones_pendientes WHERE usuario_id = 'user-1');`,
+      );
+    }
+
     // Categorías: asegurar existencia de categorías usadas por este usuario sin pisar las de otro usuario
     for (const cat of snapshot.categories) {
       const existingCat = await store.db.getFirstAsync<{ id: string; usuario_id: string | null }>(
