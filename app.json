@@ -19,7 +19,7 @@
     ],
     "android": {
       "package": "com.adso.qash",
-      "versionCode": 2,
+      "versionCode": 3,
       "allowBackup": false,
       "blockedPermissions": [
         "android.permission.CAMERA",
