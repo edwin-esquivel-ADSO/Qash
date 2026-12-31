@@ -23,6 +23,7 @@ import { StatusBadge } from '../../components/StatusBadge';
 import { UserAvatarBadge } from '../../components/UserAvatarBadge';
 import { useQash } from '../../context/QashProvider';
 import { DEFAULT_ACCOUNT_ID } from '../../modules/shared/seedData';
+import { notificationListenerBridge } from '../../services/notifications/notificationBridge';
 import { radii, spacing, typography, type ThemeColors } from '../../styles/theme';
 import { useAppTheme } from '../../styles/useAppTheme';
 import type {
@@ -97,6 +98,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   const styles = useMemo(() => createStyles(colors), [colors]);
   const isDemoAccount =
     profile.id === DEFAULT_ACCOUNT_ID || profile.email.toLowerCase().endsWith('@qash.app');
+  const hasNativeBankListener = notificationListenerBridge.isSupported();
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -1219,17 +1221,23 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
           <View style={{ flex: 1 }}>
             <Text style={styles.switchTitle}>Captura de alertas bancarias</Text>
             <Text style={styles.switchHint}>
-              {Platform.OS === 'web'
-                ? 'Disponible al instalar Qash en la app para Android'
-                : 'Detecta movimientos de Nequi, Daviplata o Bancolombia gratis en tu dispositivo'}
+              {hasNativeBankListener
+                ? 'Detecta movimientos de Nequi, Daviplata o Bancolombia gratis en tu dispositivo'
+                : Platform.OS === 'web'
+                  ? 'Disponible solo en la edición Android con lector bancario'
+                  : 'Edición segura sin lectura de notificaciones para evitar bloqueos de Play Protect. Usa el botón + para registrar en segundos.'}
             </Text>
           </View>
-          <Switch
-            value={profile.notificaciones_habilitadas}
-            onValueChange={(val) => updateProfile({ notificaciones_habilitadas: val })}
-            trackColor={{ false: colors.surfaceMuted, true: colors.primary }}
-            testID="notifications-enable-switch"
-          />
+          {hasNativeBankListener ? (
+            <Switch
+              value={profile.notificaciones_habilitadas}
+              onValueChange={(val) => updateProfile({ notificaciones_habilitadas: val })}
+              trackColor={{ false: colors.surfaceMuted, true: colors.primary }}
+              testID="notifications-enable-switch"
+            />
+          ) : (
+            <StatusBadge label="No incluida" tone="neutral" />
+          )}
         </View>
       </QashCard>
 

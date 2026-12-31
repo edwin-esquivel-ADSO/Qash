@@ -7,6 +7,7 @@ import { QashCard } from '../../components/QashCard';
 import { StatusBadge } from '../../components/StatusBadge';
 import { UserAvatarBadge } from '../../components/UserAvatarBadge';
 import { useQash } from '../../context/QashProvider';
+import { notificationListenerBridge } from '../../services/notifications/notificationBridge';
 import { radii, spacing, typography, type ThemeColors } from '../../styles/theme';
 import { useAppTheme } from '../../styles/useAppTheme';
 import type { LoanDirection, TransactionType } from '../../types/models';
@@ -38,6 +39,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   const { colors, isDark, toggleTheme } = useAppTheme();
   const { width } = useWindowDimensions();
   const isWideWeb = Platform.OS === 'web' && width >= 900;
+  const hasNativeBankListener = notificationListenerBridge.isSupported();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
   const [selectedNotifId, setSelectedNotifId] = useState<string | null>(null);
@@ -339,8 +341,10 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 <Ionicons name="notifications-outline" size={18} color={colors.primary} />
                 <Text style={styles.notifTitle}>
                   {Platform.OS === 'web'
-                    ? 'Lectura automática de bancos disponible en la app para Android'
-                    : 'Detección automática de alertas bancarias activa (Android)'}
+                    ? 'Lectura automática de bancos disponible solo en versión Android con lector'
+                    : hasNativeBankListener
+                      ? 'Detección automática de alertas bancarias activa (Android)'
+                      : 'Modo seguro local activo · Registra movimientos en segundos con +'}
                 </Text>
               </View>
               {__DEV__ && Platform.OS !== 'web' && (

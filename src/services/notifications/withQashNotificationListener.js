@@ -42,7 +42,11 @@ const DATA_EXTRACTION_RULES_XML = `<?xml version="1.0" encoding="utf-8"?>
 </data-extraction-rules>
 `;
 
-function applyNotificationServiceToManifest(androidManifest) {
+function isNotificationListenerEnabled() {
+  return process.env.QASH_ENABLE_NOTIFICATION_LISTENER === 'true';
+}
+
+function applySecurityHardeningToManifest(androidManifest) {
   const manifest = androidManifest.manifest || (androidManifest.manifest = {});
   manifest.$ = manifest.$ || {};
   if (!manifest.$['xmlns:tools']) {
@@ -77,8 +81,28 @@ function applyNotificationServiceToManifest(androidManifest) {
     }
   }
   app.$['tools:replace'] = existingReplace.join(',');
+  return androidManifest;
+}
 
+function applyNotificationServiceToManifest(androidManifest, options = {}) {
+  const includeListenerService = options.includeListenerService !== false;
+  applySecurityHardeningToManifest(androidManifest);
+
+  const applications = androidManifest.manifest && androidManifest.manifest.application;
+  if (!Array.isArray(applications) || applications.length === 0) {
+    return androidManifest;
+  }
+
+  const app = applications[0];
   const services = Array.isArray(app.service) ? app.service : (app.service = []);
+
+  if (!includeListenerService) {
+    app.service = services.filter(
+      (item) => !(item && item.$ && item.$['android:name'] === SERVICE_CLASS),
+    );
+    return androidManifest;
+  }
+
   let serviceEntry = services.find(
     (item) => item && item.$ && item.$['android:name'] === SERVICE_CLASS,
   );
@@ -221,6 +245,16 @@ function applyFlagSecureInMainActivity(contents, language) {
   return updated;
 }
 
+function copyDataExtractionRulesXml(platformRoot) {
+  const xmlDir = path.join(platformRoot, 'app', 'src', 'main', 'res', 'xml');
+  fs.mkdirSync(xmlDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(xmlDir, 'qash_data_extraction_rules.xml'),
+    DATA_EXTRACTION_RULES_XML,
+    'utf8',
+  );
+}
+
 function copyNativeSourcesToAndroidProject(srcDir, platformRoot) {
   const pkgSegments = ['app', 'src', 'main', 'java', 'com', 'adso', 'qash', 'notifications'];
   const destDir = path.join(platformRoot, ...pkgSegments);
@@ -235,13 +269,7 @@ function copyNativeSourcesToAndroidProject(srcDir, platformRoot) {
     fs.copyFileSync(srcFile, destFile);
   }
 
-  const xmlDir = path.join(platformRoot, 'app', 'src', 'main', 'res', 'xml');
-  fs.mkdirSync(xmlDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(xmlDir, 'qash_data_extraction_rules.xml'),
-    DATA_EXTRACTION_RULES_XML,
-    'utf8',
-  );
+  copyDataExtractionRulesXml(platformRoot);
 
   const proguardPath = path.join(platformRoot, 'app', 'proguard-rules.pro');
   if (fs.existsSync(proguardPath)) {
@@ -286,8 +314,12 @@ function applyR8ReleaseBuildGradle(contents) {
 }
 
 const withQashNotificationListener = (config) => {
+  const includeListener = isNotificationListenerEnabled();
+
   config = withAndroidManifest(config, (cfg) => {
-    cfg.modResults = applyNotificationServiceToManifest(cfg.modResults);
+    cfg.modResults = applyNotificationServiceToManifest(cfg.modResults, {
+      includeListenerService: includeListener,
+    });
     return cfg;
   });
 
@@ -301,13 +333,15 @@ const withQashNotificationListener = (config) => {
     return cfg;
   });
 
-  config = withMainApplication(config, (cfg) => {
-    cfg.modResults.contents = registerPackageInMainApplication(
-      cfg.modResults.contents,
-      cfg.modResults.language,
-    );
-    return cfg;
-  });
+  if (includeListener) {
+    config = withMainApplication(config, (cfg) => {
+      cfg.modResults.contents = registerPackageInMainApplication(
+        cfg.modResults.contents,
+        cfg.modResults.language,
+      );
+      return cfg;
+    });
+  }
 
   config = withMainActivity(config, (cfg) => {
     cfg.modResults.contents = applyFlagSecureInMainActivity(
@@ -320,14 +354,18 @@ const withQashNotificationListener = (config) => {
   config = withDangerousMod(config, [
     'android',
     async (cfg) => {
-      const srcDir = path.join(
-        cfg.modRequest.projectRoot,
-        'src',
-        'services',
-        'notifications',
-        'native',
-      );
-      copyNativeSourcesToAndroidProject(srcDir, cfg.modRequest.platformProjectRoot);
+      if (includeListener) {
+        const srcDir = path.join(
+          cfg.modRequest.projectRoot,
+          'src',
+          'services',
+          'notifications',
+          'native',
+        );
+        copyNativeSourcesToAndroidProject(srcDir, cfg.modRequest.platformProjectRoot);
+      } else {
+        copyDataExtractionRulesXml(cfg.modRequest.platformProjectRoot);
+      }
       return cfg;
     },
   ]);
@@ -336,9 +374,14 @@ const withQashNotificationListener = (config) => {
 };
 
 const plugin = createRunOncePlugin(withQashNotificationListener, PLUGIN_NAME, PLUGIN_VERSION);
+plugin.isNotificationListenerEnabled = isNotificationListenerEnabled;
+plugin.applySecurityHardeningToManifest = applySecurityHardeningToManifest;
 plugin.applyNotificationServiceToManifest = applyNotificationServiceToManifest;
 plugin.registerPackageInMainApplication = registerPackageInMainApplication;
 plugin.applyFlagSecureInMainActivity = applyFlagSecureInMainActivity;
+plugin.copyDataExtractionRulesXml = copyDataExtractionRulesXml;
 plugin.copyNativeSourcesToAndroidProject = copyNativeSourcesToAndroidProject;
+plugin.applyR8Properties = applyR8Properties;
+plugin.applyR8ReleaseBuildGradle = applyR8ReleaseBuildGradle;
 
 module.exports = plugin;

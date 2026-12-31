@@ -9,18 +9,45 @@
       "distribution": "internal",
       "android": {
         "buildType": "apk"
+      },
+      "env": {
+        "QASH_ENABLE_NOTIFICATION_LISTENER": "false"
       }
     },
     "preview": {
       "distribution": "internal",
       "android": {
         "buildType": "apk"
+      },
+      "env": {
+        "QASH_ENABLE_NOTIFICATION_LISTENER": "false"
+      }
+    },
+    "preview-listener": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "QASH_ENABLE_NOTIFICATION_LISTENER": "true"
       }
     },
     "production": {
       "autoIncrement": true,
       "android": {
         "buildType": "app-bundle"
+      },
+      "env": {
+        "QASH_ENABLE_NOTIFICATION_LISTENER": "false"
+      }
+    },
+    "production-listener": {
+      "autoIncrement": true,
+      "android": {
+        "buildType": "app-bundle"
+      },
+      "env": {
+        "QASH_ENABLE_NOTIFICATION_LISTENER": "true"
       }
     }
   }

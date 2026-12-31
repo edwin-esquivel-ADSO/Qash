@@ -375,14 +375,56 @@ describe('[B8] Integración SQLite, Bandeja de Notificaciones 1-Toque y Checklis
 
     const easJson = JSON.parse(fs.readFileSync(path.join(rootDir, 'eas.json'), 'utf8')) as {
       build?: {
-        preview?: { android?: { buildType?: string } };
-        production?: { android?: { buildType?: string }; autoIncrement?: boolean };
+        preview?: { android?: { buildType?: string }; env?: Record<string, string> };
+        'preview-listener'?: { android?: { buildType?: string }; env?: Record<string, string> };
+        production?: {
+          android?: { buildType?: string };
+          autoIncrement?: boolean;
+          env?: Record<string, string>;
+        };
+        'production-listener'?: {
+          android?: { buildType?: string };
+          autoIncrement?: boolean;
+          env?: Record<string, string>;
+        };
       };
     };
     expect(easJson.build?.preview?.android?.buildType).toBe('apk');
+    expect(easJson.build?.preview?.env?.QASH_ENABLE_NOTIFICATION_LISTENER).toBe('false');
+    expect(easJson.build?.['preview-listener']?.env?.QASH_ENABLE_NOTIFICATION_LISTENER).toBe('true');
     expect(easJson.build?.production?.android?.buildType).toBe('app-bundle');
     expect(easJson.build?.production?.autoIncrement).toBe(true);
+    expect(easJson.build?.production?.env?.QASH_ENABLE_NOTIFICATION_LISTENER).toBe('false');
+    expect(easJson.build?.['production-listener']?.env?.QASH_ENABLE_NOTIFICATION_LISTENER).toBe(
+      'true',
+    );
     expect(fs.existsSync(path.join(rootDir, 'docs/PRIVACY_POLICY.md'))).toBe(true);
+    expect(fs.existsSync(path.join(rootDir, 'docs/PLAY_STORE_CHECKLIST.md'))).toBe(true);
+
+    // Verificar ambos modos del Config Plugin: seguro (sin listener) vs completo (con listener)
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const pluginMod = require('../services/notifications/withQashNotificationListener') as {
+      applyNotificationServiceToManifest: (
+        manifest: Record<string, unknown>,
+        opts?: { includeListenerService?: boolean },
+      ) => { manifest: { application: Array<{ $: Record<string, string>; service?: Array<{ $: Record<string, string> }> }> } };
+    };
+    const safeManifest = pluginMod.applyNotificationServiceToManifest(
+      { manifest: { application: [{ $: {} }] } },
+      { includeListenerService: false },
+    );
+    const safeApp = safeManifest.manifest.application[0];
+    expect(safeApp.$['android:allowBackup']).toBe('false');
+    expect(safeApp.$['android:usesCleartextTraffic']).toBe('false');
+    expect(safeApp.service ?? []).toHaveLength(0);
+
+    const fullManifest = pluginMod.applyNotificationServiceToManifest(
+      { manifest: { application: [{ $: {} }] } },
+      { includeListenerService: true },
+    );
+    expect(fullManifest.manifest.application[0].service?.[0]?.$['android:permission']).toBe(
+      'android.permission.BIND_NOTIFICATION_LISTENER_SERVICE',
+    );
 
     const nativeFiles = [
       'QashNotificationEventBus.kt',
